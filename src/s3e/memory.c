@@ -106,12 +106,17 @@ static void sf_s3eFreeBase(void *ptr)
 
     if (!ptr)
         return;
+    if ((uintptr_t)ptr < 0x81000000u || (uintptr_t)ptr >= 0x98000000u || ((uintptr_t)ptr & 3u)) {
+        LOGW("s3eFreeBase(%p): invalid pointer ignored", ptr);
+        return;
+    }
     h = (sf_hdr *)((uint8_t *)ptr - HDR);
     if ((h->tag & 0xffff0000u) != MAGIC) {
         LOGE("s3eFreeBase(%p): not one of our blocks", ptr);
         return;
     }
     cls = h->tag & 0xffff;
+    h->tag = 0;
     if (!cls) {
         free(h);
         return;

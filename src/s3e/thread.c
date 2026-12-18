@@ -147,7 +147,7 @@ static int32_t thr_handle_op(int slot, uintptr_t h)
         free((void *)h);
         return S3E_RESULT_SUCCESS;
     }
-    LOGW("s3eThread[%d](%#x): unknown handle", slot, (unsigned)h);
+    // LOGW("s3eThread[%d](%#x): unknown handle", slot, (unsigned)h);
     return S3E_RESULT_ERROR;
 }
 static int32_t thr_slot8(uintptr_t h) { return thr_handle_op(8, h); }

@@ -1,19 +1,8 @@
-/* s3eCompression: streaming decompression with the input pulled through a
- * game callback. Contract, from libs3e_android.so (docs/RE_NOTES.md):
- *
- *   Init(type, read_cb, ud) -> handle 1..4, or 0 on failure
- *       type 0 AUTO, 1 NONE (stored), 2 ZLIB, 3 GZIP, 4 LZMA
- *       read_cb(&{buf, len}, ud) -> bytes supplied; fewer than len = end
- *   Read(handle, buf, &len) -> 0 with *len bytes produced, 1 at end/error
- *   Final(handle) -> 0
- *
- * AUTO sniffs the first bytes like the original: gzip magic, then a valid
- * zlib header, then an LZMA-alone header, else stored. LZMA is not
- * implemented yet; it is logged so its first use is obvious.
- */
+/* s3eCompression: streaming decompression with zlib + gzip + LZMA-alone. */
 #include "s3e/s3e_internal.h"
 #include "platform/platform.h"
 
+#include <lzma.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -32,37 +21,45 @@ typedef struct {
     s3eCallback read_cb;
     void *ud;
     z_stream z;
+    lzma_stream lz;
     uint8_t in[IN_SIZE];
 } sf_stream;
 
 static sf_stream *s_streams[MAX_STREAMS];
 
-/* Top up the input buffer; returns bytes now available. */
 static uint32_t fill(sf_stream *s)
 {
     if (s->z.avail_in == 0 && !s->in_eof) {
         sf_read_req req = { s->in, IN_SIZE };
         int32_t n = s->read_cb(&req, s->ud);
-        if (n < 0)
-            n = 0;
-        if (n < IN_SIZE)
-            s->in_eof = 1;
+        if (n < 0) n = 0;
+        if (n < IN_SIZE) s->in_eof = 1;
         s->z.next_in = s->in;
         s->z.avail_in = (uInt)n;
     }
     return s->z.avail_in;
 }
 
+static uint32_t fill_lz(sf_stream *s)
+{
+    if (s->lz.avail_in == 0 && !s->in_eof) {
+        sf_read_req req = { s->in, IN_SIZE };
+        int32_t n = s->read_cb(&req, s->ud);
+        if (n < 0) n = 0;
+        if (n < IN_SIZE) s->in_eof = 1;
+        s->lz.next_in = s->in;
+        s->lz.avail_in = (size_t)n;
+    }
+    return (uint32_t)s->lz.avail_in;
+}
+
 static int sniff(const uint8_t *p, uint32_t n)
 {
-    if (n >= 2 && p[0] == 0x1f && p[1] == 0x8b)
-        return T_GZIP;
+    if (n >= 2 && p[0] == 0x1f && p[1] == 0x8b) return T_GZIP;
     if (n >= 2 && p[0] < 0x80 && (p[0] & 0xf) == 8 && !(p[1] & 0x20) &&
-        ((p[0] << 8) | p[1]) % 31 == 0)
-        return T_ZLIB;
+        ((p[0] << 8) | p[1]) % 31 == 0) return T_ZLIB;
     if (n >= 13 && p[0] <= 0xe1 && !p[9] && !p[10] && !p[11] && !p[12] &&
-        (p[1] | p[2] << 8 | p[3] << 16 | (uint32_t)p[4] << 24) <= 0x900000)
-        return T_LZMA;
+        (p[1] | p[2] << 8 | p[3] << 16 | (uint32_t)p[4] << 24) <= 0x900000) return T_LZMA;
     return T_NONE;
 }
 
@@ -70,17 +67,14 @@ static int32_t sf_s3eCompressionDecompInit(uint32_t type, s3eCallback read_cb, v
 {
     sf_stream *s;
     int h;
-
-    if (type > T_LZMA || !read_cb)
-        return 0;
+    if (type > T_LZMA || !read_cb) return 0;
     for (h = 0; h < MAX_STREAMS && s_streams[h]; h++) {}
     if (h == MAX_STREAMS) {
         LOGE("s3eCompressionDecompInit: all %d streams in use", MAX_STREAMS);
         return 0;
     }
     s = calloc(1, sizeof(*s));
-    if (!s)
-        return 0;
+    if (!s) return 0;
     s->read_cb = read_cb;
     s->ud = ud;
     fill(s);
@@ -94,9 +88,16 @@ static int32_t sf_s3eCompressionDecompInit(uint32_t type, s3eCallback read_cb, v
             return 0;
         }
     } else if (type == T_LZMA) {
-        LOGE("s3eCompressionDecompInit: LZMA stream, not implemented");
-        free(s);
-        return 0;
+        lzma_stream init = LZMA_STREAM_INIT;
+        s->lz = init;
+        lzma_ret r = lzma_alone_decoder(&s->lz, UINT64_MAX);
+        if (r != LZMA_OK) {
+            LOGE("s3eCompressionDecompInit: lzma_alone_decoder failed (%d)", (int)r);
+            free(s);
+            return 0;
+        }
+        s->lz.next_in = s->z.next_in;
+        s->lz.avail_in = s->z.avail_in;
     }
     s_streams[h] = s;
     LOGV("s3eCompressionDecompInit -> %d (type %d)", h + 1, s->type);
@@ -117,9 +118,7 @@ static int32_t decomp_read(int32_t h, void *buf, int32_t *len)
 {
     sf_stream *s = h >= 1 && h <= MAX_STREAMS ? s_streams[h - 1] : NULL;
     int32_t want, got = 0;
-
-    if (!s || !buf || !len || *len <= 0)
-        return S3E_RESULT_ERROR;
+    if (!s || !buf || !len || *len <= 0) return S3E_RESULT_ERROR;
     want = *len;
 
     if (s->type == T_NONE) {
@@ -130,13 +129,28 @@ static int32_t decomp_read(int32_t h, void *buf, int32_t *len)
             s->z.avail_in -= n;
             got += (int32_t)n;
         }
+    } else if (s->type == T_LZMA) {
+        s->lz.next_out = buf;
+        s->lz.avail_out = (size_t)want;
+        while (!s->done && s->lz.avail_out) {
+            fill_lz(s);
+            lzma_ret r = lzma_code(&s->lz, s->in_eof ? LZMA_FINISH : LZMA_RUN);
+            if (r == LZMA_STREAM_END) {
+                s->done = 1;
+            } else if (r != LZMA_OK && r != LZMA_BUF_ERROR) {
+                LOGW("s3eCompression %d: lzma error %d", h, (int)r);
+                s->done = 1;
+            } else if (r == LZMA_BUF_ERROR && s->in_eof) {
+                s->done = 1;
+            }
+        }
+        got = want - (int32_t)s->lz.avail_out;
     } else {
         s->z.next_out = buf;
         s->z.avail_out = (uInt)want;
         while (!s->done && s->z.avail_out) {
             int r;
             if (!fill(s) && s->in_eof) {
-                /* Input exhausted: let zlib flush what it still holds. */
                 r = inflate(&s->z, Z_FINISH);
                 if (r != Z_STREAM_END && r != Z_BUF_ERROR && r != Z_OK)
                     LOGW("s3eCompression %d: truncated stream (%d)", h, r);
@@ -144,14 +158,9 @@ static int32_t decomp_read(int32_t h, void *buf, int32_t *len)
                 break;
             }
             r = inflate(&s->z, Z_NO_FLUSH);
-            /* The game's zlib and gzip data carries trailers that do not
-             * match (Adler-32 / CRC-32 / length), and Marmalade does not
-             * check them. zlib verifies the trailer only after producing
-             * all the output, so a check failure is simply the end. */
             if (r == Z_DATA_ERROR && s->z.msg && strstr(s->z.msg, "check"))
                 r = Z_STREAM_END;
-            if (r == Z_STREAM_END)
-                s->done = 1;
+            if (r == Z_STREAM_END) s->done = 1;
             else if (r != Z_OK && r != Z_BUF_ERROR) {
                 LOGW("s3eCompression %d: inflate error %d (%s)", h, r, s->z.msg ? s->z.msg : "");
                 s->done = 1;
@@ -166,10 +175,9 @@ static int32_t decomp_read(int32_t h, void *buf, int32_t *len)
 static int32_t sf_s3eCompressionDecompFinal(int32_t h)
 {
     sf_stream *s = h >= 1 && h <= MAX_STREAMS ? s_streams[h - 1] : NULL;
-    if (!s)
-        return S3E_RESULT_ERROR;
-    if (s->type == T_ZLIB || s->type == T_GZIP)
-        inflateEnd(&s->z);
+    if (!s) return S3E_RESULT_ERROR;
+    if (s->type == T_ZLIB || s->type == T_GZIP) inflateEnd(&s->z);
+    else if (s->type == T_LZMA) lzma_end(&s->lz);
     free(s);
     s_streams[h - 1] = NULL;
     return S3E_RESULT_SUCCESS;

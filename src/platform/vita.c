@@ -22,7 +22,7 @@
 #define SCE_KERNEL_MEMBLOCK_TYPE_USER_RX 0x0C20D050
 #endif
 
-char sf_data_dir[256] = "ux0:data/shadowfight2";
+char sf_data_dir[256] = "ux0:data/supercow";
 
 static int s_gl_inited;
 
@@ -132,7 +132,7 @@ void sf_plat_gl_init(int width, int height)
      * threshold leaves the rest of main memory to the game's heap. */
     /* Compiled shaders persist here, so only the first boot (and the first
      * sight of each effect) pays for SceShaccCg. */
-    vglSetShaderCachePath("ux0:data/shadowfight2/shader_cache");
+    vglSetShaderCachePath("ux0:data/supercow/shader_cache");
     vglSetupRuntimeShaderCompiler(SHARK_OPT_UNSAFE, SHARK_ENABLE, SHARK_ENABLE, SHARK_ENABLE);
     vglInitExtended(0x100000, width, height, 0x1000000, SCE_GXM_MULTISAMPLE_NONE);
     s_gl_inited = 1;
@@ -166,9 +166,16 @@ void sf_vita_show_error(const char *msg)
     sceMsgDialogTerm();
 }
 
+extern int sc_ime_is_active(void);
 void sf_plat_swap(void)
 {
-    vglSwapBuffers(GL_FALSE);
+    int ime_on = sc_ime_is_active();
+    if (ime_on) {
+        SceCommonDialogUpdateParam upd;
+        memset(&upd, 0, sizeof(upd));
+        sceCommonDialogUpdate(&upd);
+    }
+    vglSwapBuffers(ime_on ? GL_TRUE : GL_FALSE);
 }
 
 void sf_plat_gl_mem_free(uint32_t *vram_kb, uint32_t *ram_kb)

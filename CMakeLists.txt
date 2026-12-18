@@ -13,8 +13,8 @@ endif()
 project(shadowfight2 C CXX)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
-set(VITA_APP_NAME  "Shadow Fight 2")
-set(VITA_TITLEID   "SHDF00002")
+set(VITA_APP_NAME  "Supercow")
+set(VITA_TITLEID   "SPCW00001")
 set(VITA_VERSION   "01.00")
 
 # --- tunables --------------------------------------------------------------
@@ -33,7 +33,8 @@ add_compile_options(
 )
 # -g keeps the DWARF needed to symbolise psp2core dumps. It never reaches the
 # Vita: vita-elf-create strips before packaging.
-add_compile_options(-g -O2 -fno-omit-frame-pointer)
+add_compile_options(-O2 -DNDEBUG)
+add_compile_definitions(SF_RELEASE=1)
 
 add_compile_definitions(
   SF_LOG_HOST="${SF_LOG_HOST}"
@@ -77,6 +78,7 @@ target_link_libraries(${PROJECT_NAME}
   kubridge_stub_weak
   SceShaccCg_stub
   z
+  lzma
   m
   pthread
   SceSysmem_stub
@@ -105,7 +107,7 @@ vita_create_self(eboot.bin ${PROJECT_NAME} UNSAFE)
 # default one: newlib's heap block fails and the app exits at boot.
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
 
-vita_create_vpk(ShadowFight2.vpk ${VITA_TITLEID} eboot.bin
+vita_create_vpk(Supercow.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/icon0.png                     sce_sys/icon0.png
@@ -119,3 +121,5 @@ vita_create_vpk(ShadowFight2.vpk ${VITA_TITLEID} eboot.bin
   FILE ${CMAKE_SOURCE_DIR}/licenses/LGPL-2.1.txt  licenses/LGPL-2.1.txt
   FILE ${CMAKE_SOURCE_DIR}/licenses/math-neon.txt licenses/math-neon.txt
 )
+
+set_source_files_properties(src/s3e/stb_vorbis.c PROPERTIES COMPILE_FLAGS "-Os -DSTB_VORBIS_NO_PUSHDATA_API")

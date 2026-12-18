@@ -453,6 +453,35 @@ static sf_file *open_raw(const char *name, const char *mode)
             void *h;
             ufs_lock();
             h = s_userfs[i].open(name, "rb");
+            if (!h && name && name[0]) {
+                const char *noslash = (name[0] == '/' || name[0] == '\\') ? name + 1 : NULL;
+                const char *base = strrchr(name, '/');
+                const char *base2 = strrchr(name, '\\');
+                if (base2 && (!base || base2 > base)) base = base2;
+                base = base ? base + 1 : NULL;
+
+                if (noslash)
+                    h = s_userfs[i].open(noslash, "rb");
+                if (!h && strchr(name, '/')) {
+                    char bs[256];
+                    size_t k;
+                    for (k = 0; k < sizeof(bs) - 1 && name[k]; k++)
+                        bs[k] = (name[k] == '/') ? '\\' : name[k];
+                    bs[k] = '\0';
+                    h = s_userfs[i].open(bs, "rb");
+                    if (!h && bs[0] == '\\')
+                        h = s_userfs[i].open(bs + 1, "rb");
+                }
+                if (!h && base && base[0]) {
+                    char sb[256];
+                    snprintf(sb, sizeof(sb), "/%s", base);
+                    h = s_userfs[i].open(sb, "rb");
+                    if (!h)
+                        h = s_userfs[i].open(base, "rb");
+                }
+                if (h)
+                    LOGV("s3eFileOpen(%s) -> userfs %d (fallback hit!)", name, i);
+            }
             ufs_unlock();
             if (h) {
                 sf_prof_add(SF_PROF_OPEN_PACKS, sf_plat_time_us() - t0, 0);

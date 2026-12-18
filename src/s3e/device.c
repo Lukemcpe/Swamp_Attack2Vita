@@ -1,3 +1,4 @@
+#include <psp2/kernel/processmgr.h>
 /* s3eDevice, s3eTimer, s3eDebug, s3eConfig, s3eSurface, s3eGL and s3eExt.
  * Enum values come from Marmalade's own headers (preserved in preprocessed
  * .ii files of open-source extensions) or from decompiling
@@ -101,8 +102,49 @@ int sf_quit_requested(void) { return s_quit; }
  * The game's loader thread yields too; dispatching there would deliver
  * each touch twice, concurrently, and the second touch-end crashes in
  * cocos2d's touch dictionary (link 0x4a02f8cc). */
+
+static int sc_cfg_loaded = 0;
+static int sc_lang = 1;      /* 16 = Russian, 1 = English */
+static int sc_target_fps = 30; /* 30 or 60 */
+
+static void sc_load_config(void)
+{
+    char path[300], line[128];
+    FILE *f;
+    if (sc_cfg_loaded) return;
+    sc_cfg_loaded = 1;
+    snprintf(path, sizeof(path), "%s/config.txt", sf_data_dir);
+    f = fopen(path, "r");
+    if (!f) {
+        f = fopen(path, "w");
+        if (f) {
+            fprintf(f, "# Supercow Vita config\n# language = en  (or ru)\nlanguage = en\n# fps = 30  (or 60)\nfps = 30\n");
+            fclose(f);
+        }
+        return;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '#') continue;
+        if (strstr(line, "language") && strstr(line, "en")) sc_lang = 1;
+        else if (strstr(line, "language") && strstr(line, "ru")) sc_lang = 16;
+        if (strstr(line, "fps") && strstr(line, "60")) sc_target_fps = 60;
+        else if (strstr(line, "fps") && strstr(line, "30")) sc_target_fps = 30;
+    }
+    fclose(f);
+    LOGI("config: language=%d (%s), target_fps=%d", sc_lang, sc_lang == 16 ? "ru" : "en", sc_target_fps);
+}
+int sc_get_target_fps(void) { sc_load_config(); return sc_target_fps; }
+void sc_toggle_fps(void) {
+    sc_load_config();
+    sc_target_fps = (sc_target_fps == 60) ? 30 : 60;
+    extern void sc_apply_fps_patch(int fps); sc_apply_fps_patch(sc_target_fps);
+    LOGI("FPS toggled -> %d", sc_target_fps);
+}
+
 static int64_t sf_s3eDeviceYield(int32_t ms)
 {
+    sc_load_config();
+    if (sc_target_fps == 60 && ms > 16) ms = 16;
     uint64_t until = sf_time_ms() + (ms > 0 ? (uint32_t)ms : 0);
     if (!sf_thread_is_main()) {
         sf_plat_sleep_us(ms > 0 ? (uint32_t)ms * 1000 : 0);
@@ -110,6 +152,7 @@ static int64_t sf_s3eDeviceYield(int32_t ms)
     }
     do {
         sf_input_poll();
+        extern void sc_qguard_poll(void); sc_qguard_poll();
         sf_ui_poll();
         sf_sound_poll();
         run_timers();
@@ -174,7 +217,7 @@ static int32_t sf_s3eDeviceGetInt(uint32_t prop)
     switch (prop) {
     case 0:  return 19;          /* S3E_DEVICE_OS = S3E_OS_ID_ANDROID */
     case 1:  return 16000;       /* S3E_DEVICE_CLASS = ANDROID_GENERIC */
-    case 4:  return 1;           /* S3E_DEVICE_LANGUAGE = ENGLISH */
+    case 4:  sc_load_config(); return sc_lang;  /* S3E_DEVICE_LANGUAGE */
     case 6:  return 128 * 1024;  /* S3E_DEVICE_FREE_RAM (KB) */
     case 7:  return 640 * 1024;  /* S3E_DEVICE_TOTAL_RAM (KB) */
     case 8:  return 12;          /* S3E_DEVICE_ARCHITECTURE = ARM7 */
@@ -448,9 +491,305 @@ static const char *sf_s3eDeviceUniqueIDGet(void)
     return sf_plat_device_id();
 }
 
+
+#include <psp2/audioout.h>
+#include <psp2/kernel/threadmgr.h>
+#define STB_VORBIS_HEADER_ONLY
+#include "stb_vorbis.c"
+static int sc_audio_port = -1;
+static volatile int sc_audio_run = 0;
+static SceUID sc_audio_th = -1;
+static stb_vorbis *sc_bgm_v = NULL;
+static SceKernelLwMutexWork sc_audio_mtx;
+static int sc_audio_mtx_ok = 0;
+static volatile int sc_bgm_playing = 0;
+static volatile int sc_bgm_loop = 1;
+static volatile float sc_bgm_vol = 0.8f;
+static volatile float sc_sfx_vol = 0.8f;
+static volatile int sc_bass_inited = 0;
+
+#define SC_MAX_SFX 128
+#define SC_SFX_VOICES 8
+typedef struct {
+    int used;
+    int16_t *pcm;
+    int samples;
+    int channels;
+} sc_sfx_sample_t;
+typedef struct {
+    int active;
+    int sfx_id;
+    int pos;
+    float vol;
+} sc_sfx_voice_t;
+static sc_sfx_sample_t sc_sfx_bank[SC_MAX_SFX];
+static sc_sfx_voice_t sc_sfx_voices[SC_SFX_VOICES];
+
+static int sc_sfx_add_ogg_mem(const uint8_t *data, int max_bytes)
+{
+    int i, slot = -1, err = 0, total_samples = 0, cap = 0, ch = 1;
+    stb_vorbis *v;
+    int16_t *pcm = NULL;
+    if (!data || max_bytes < 64) return 0;
+    if (!(data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S')) return 0;
+    for (i = 0; i < SC_MAX_SFX; i++) {
+        if (!sc_sfx_bank[i].used) { slot = i; break; }
+    }
+    if (slot < 0) return 0;
+    v = stb_vorbis_open_memory(data, max_bytes, &err, NULL);
+    if (!v) return 0;
+    ch = stb_vorbis_get_info(v).channels > 0 ? stb_vorbis_get_info(v).channels : 1;
+    if (ch > 2) ch = 2;
+    cap = 44100 * 10 * ch;
+    pcm = (int16_t *)malloc((size_t)cap * sizeof(int16_t));
+    if (!pcm) { stb_vorbis_close(v); return 0; }
+    while (total_samples + 2048 * ch <= cap) {
+        int got = stb_vorbis_get_samples_short_interleaved(v, ch, pcm + total_samples, 2048 * ch);
+        if (got <= 0) break;
+        total_samples += got * ch;
+    }
+    stb_vorbis_close(v);
+    if (total_samples <= 0) { free(pcm); return 0; }
+    sc_sfx_bank[slot].used = 1;
+    sc_sfx_bank[slot].pcm = pcm;
+    sc_sfx_bank[slot].samples = total_samples / ch;
+    sc_sfx_bank[slot].channels = ch;
+    return 0x2000 + slot;
+}
+
+static void sc_sfx_play_handle(uint32_t handle, float vol)
+{
+    int slot = (int)handle - 0x2000;
+    int i, free_v = 0;
+    if (slot < 0 || slot >= SC_MAX_SFX || !sc_sfx_bank[slot].used) return;
+    if (vol < 0.0f) vol = 0.0f;
+    if (vol > 1.5f) vol = 1.5f;
+    for (i = 0; i < SC_SFX_VOICES; i++) {
+        if (!sc_sfx_voices[i].active) { free_v = i; break; }
+        if (sc_sfx_voices[i].pos > sc_sfx_voices[free_v].pos) free_v = i;
+    }
+    sc_sfx_voices[free_v].active = 1;
+    sc_sfx_voices[free_v].sfx_id = slot;
+    sc_sfx_voices[free_v].pos = 0;
+    sc_sfx_voices[free_v].vol = vol;
+}
+
+static void sc_sfx_mix_into(int16_t *dst, int frames)
+{
+    int v_idx, f;
+    for (v_idx = 0; v_idx < SC_SFX_VOICES; v_idx++) {
+        sc_sfx_voice_t *vx = &sc_sfx_voices[v_idx];
+        sc_sfx_sample_t *sx;
+        if (!vx->active) continue;
+        sx = &sc_sfx_bank[vx->sfx_id];
+        if (!sx->used || !sx->pcm || vx->pos >= sx->samples) {
+            vx->active = 0;
+            continue;
+        }
+        for (f = 0; f < frames && vx->pos < sx->samples; f++, vx->pos++) {
+            float l = 0.0f, r = 0.0f;
+            int mix_l, mix_r;
+            if (sx->channels == 1) {
+                l = r = sx->pcm[vx->pos] * vx->vol * sc_sfx_vol;
+            } else {
+                l = sx->pcm[vx->pos * 2] * vx->vol * sc_sfx_vol;
+                r = sx->pcm[vx->pos * 2 + 1] * vx->vol * sc_sfx_vol;
+            }
+            mix_l = (int)dst[f * 2] + (int)l;
+            mix_r = (int)dst[f * 2 + 1] + (int)r;
+            if (mix_l > 32767) mix_l = 32767; else if (mix_l < -32768) mix_l = -32768;
+            if (mix_r > 32767) mix_r = 32767; else if (mix_r < -32768) mix_r = -32768;
+            dst[f * 2] = (int16_t)mix_l;
+            dst[f * 2 + 1] = (int16_t)mix_r;
+        }
+        if (vx->pos >= sx->samples) vx->active = 0;
+    }
+}
+
+static int sc_bass_audio_thread(SceSize args, void *argp)
+{
+    static int16_t buf[1024 * 2];
+    (void)args; (void)argp;
+    while (sc_audio_run) {
+        int n = 0;
+        if (sc_audio_mtx_ok) sceKernelLockLwMutex(&sc_audio_mtx, 1, NULL);
+        if (sc_bgm_playing && sc_bgm_v) {
+            n = stb_vorbis_get_samples_short_interleaved(sc_bgm_v, 2, buf, 1024 * 2);
+            if (n <= 0) {
+                if (sc_bgm_loop && sc_bgm_v) {
+                    stb_vorbis_seek_start(sc_bgm_v);
+                    n = stb_vorbis_get_samples_short_interleaved(sc_bgm_v, 2, buf, 1024 * 2);
+                } else {
+                    sc_bgm_playing = 0;
+                }
+            }
+        }
+        if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
+        if (n > 0) {
+            int i; float v = sc_bgm_vol;
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            for (i = 0; i < n * 2; i++) buf[i] = (int16_t)(buf[i] * v);
+            if (n < 1024) memset(buf + n * 2, 0, (1024 - n) * 2 * sizeof(int16_t));
+            sc_sfx_mix_into(buf, 1024);
+            sceAudioOutOutput(sc_audio_port, buf);
+            continue;
+        }
+        memset(buf, 0, sizeof(buf));
+        sc_sfx_mix_into(buf, 1024);
+        sceAudioOutOutput(sc_audio_port, buf);
+    }
+    return 0;
+}
+static int sc_bass_real(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3)
+{
+    (void)r3;
+    if (idx == 0) {
+        if (!sc_bass_inited) {
+            sc_bass_inited = 1;
+            sc_audio_port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, 1024, 44100, SCE_AUDIO_OUT_MODE_STEREO);
+            if (sc_audio_port >= 0) {
+                int vol[2] = { SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB };
+                sceAudioOutSetVolume(sc_audio_port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vol);
+                if (!sc_audio_mtx_ok && sceKernelCreateLwMutex(&sc_audio_mtx, "sc_amtx", 0, 0, NULL) >= 0) sc_audio_mtx_ok = 1;
+                sc_audio_run = 1;
+                sc_audio_th = sceKernelCreateThread("sc_audio", sc_bass_audio_thread, 0x10000100, 0x20000, 0, 0, NULL);
+                if (sc_audio_th >= 0) sceKernelStartThread(sc_audio_th, 0, NULL);
+            }
+            LOGI("BASS_Init: port=%d th=%d", sc_audio_port, (int)sc_audio_th);
+        }
+        return 1;
+    }
+    if (idx == 24) {
+        if (r0 == 4) return (int)(sc_sfx_vol * 10000.0f);
+        if (r0 == 5 || r0 == 6) return (int)(sc_bgm_vol * 10000.0f);
+        return 0;
+    }
+    if (idx == 1) return 1;
+    if (idx == 2) {
+        float fv = (r1 > 10000) ? 1.0f : (float)r1 * 0.0001f;
+        if (r0 == 4) sc_sfx_vol = fv;
+        else if (r0 == 5 || r0 == 6) sc_bgm_vol = fv;
+        static uint32_t last4 = 99999, last5 = 99999;
+        if (r0 == 4 && r1 != last4) { last4 = r1; LOGI("BASS_SetConfig SFX -> %.2f", sc_sfx_vol); }
+        else if ((r0 == 5 || r0 == 6) && r1 != last5) { last5 = r1; LOGI("BASS_SetConfig BGM -> %.2f", sc_bgm_vol); }
+        return 1;
+    }
+    if (idx == 3) return 1;
+    if (idx == 7) {
+        const char *rel = (r0 >= 0x81000000u && r0 < 0x99000000u) ? (const char *)r0 : NULL;
+        if (rel && rel[0]) {
+            char full[300]; int err = 0; stb_vorbis *v;
+            snprintf(full, sizeof(full), "%s/%s", sf_data_dir, rel[0] == '/' ? rel + 1 : rel);
+            v = stb_vorbis_open_filename(full, &err, NULL);
+            if (v) {
+                stb_vorbis *old;
+                if (sc_audio_mtx_ok) sceKernelLockLwMutex(&sc_audio_mtx, 1, NULL);
+                old = sc_bgm_v;
+                sc_bgm_v = v;
+                sc_bgm_playing = 1;
+                if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
+                if (old) stb_vorbis_close(old);
+                LOGI("BASS_Stream: playing %s", full);
+                return 0x1001;
+            }
+            LOGW("BASS_Stream: failed %s (err=%d)", full, err);
+        }
+        return 0;
+    }
+    if (idx == 14) {
+        if (r0 >= 0x81000000u && r0 < 0x99000000u) {
+            uint32_t max_len = 0x99000000u - r0;
+            if (max_len > 2u * 1024u * 1024u) max_len = 2u * 1024u * 1024u;
+            int h = sc_sfx_add_ogg_mem((const uint8_t *)(uintptr_t)r0, (int)max_len);
+            if (h) return h;
+        }
+        return 0;
+    }
+    if ((idx == 5 || idx == 8 || idx == 9 || idx == 15 || idx == 16) && r0 >= 0x2000u && r0 < (0x2000u + SC_MAX_SFX)) {
+        sc_sfx_play_handle(r0, 0.9f);
+        return 1;
+    }
+    if ((idx == 5 || idx == 15 || idx == 16) && r1 >= 0x2000u && r1 < (0x2000u + SC_MAX_SFX)) {
+        sc_sfx_play_handle(r1, 0.9f);
+        return 1;
+    }
+    if (idx == 9) { if (sc_bgm_v) sc_bgm_playing = 1; return 1; }
+    if (idx == 10 && r0 == 0x1001 && sc_bgm_v) { stb_vorbis *old;
+                if (sc_audio_mtx_ok) sceKernelLockLwMutex(&sc_audio_mtx, 1, NULL);
+                old = sc_bgm_v;
+                sc_bgm_v = NULL;
+                sc_bgm_playing = 0;
+                if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
+                if (old) stb_vorbis_close(old); return 1; }
+    if (idx == 11 && r0 == 0x1001) { sc_bgm_playing = 0; return 1; }
+    return 0;
+}
+
+static int SOFTFP sc_bass_hit(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3)
+{
+    static int total = 0;
+    if (total < 120) {
+        total++;
+        const char *s0 = (r0 >= 0x81000000u && r0 < 0x99000000u && ((const char*)r0)[0] >= 0x20 && ((const char*)r0)[0] < 0x7f) ? (const char*)r0 : "";
+        const char *s1 = (r1 >= 0x81000000u && r1 < 0x99000000u && ((const char*)r1)[0] >= 0x20 && ((const char*)r1)[0] < 0x7f) ? (const char*)r1 : "";
+        
+    }
+    return sc_bass_real(idx, r0, r1, r2, r3);
+}
+#define BASS_FN(n) static int SOFTFP sc_bass_##n(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return sc_bass_hit(n, a, b, c, d); }
+BASS_FN(0)  BASS_FN(1)  BASS_FN(2)  BASS_FN(3)  BASS_FN(4)
+BASS_FN(5)  BASS_FN(6)  BASS_FN(7)  BASS_FN(8)  BASS_FN(9)
+BASS_FN(10) BASS_FN(11) BASS_FN(12) BASS_FN(13) BASS_FN(14)
+BASS_FN(15) BASS_FN(16) BASS_FN(17) BASS_FN(18) BASS_FN(19)
+BASS_FN(20) BASS_FN(21) BASS_FN(22) BASS_FN(23) BASS_FN(24)
+static void *const sc_bass_table[25] = {
+    sc_bass_0,  sc_bass_1,  sc_bass_2,  sc_bass_3,  sc_bass_4,
+    sc_bass_5,  sc_bass_6,  sc_bass_7,  sc_bass_8,  sc_bass_9,
+    sc_bass_10, sc_bass_11, sc_bass_12, sc_bass_13, sc_bass_14,
+    sc_bass_15, sc_bass_16, sc_bass_17, sc_bass_18, sc_bass_19,
+    sc_bass_20, sc_bass_21, sc_bass_22, sc_bass_23, sc_bass_24,
+};
+
+
+static int SOFTFP sc_ext_hit(const char *tag, int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3)
+{
+    LOGI("%s[%d](%#x, %#x, %#x, %#x) -> 0", tag, idx, r0, r1, r2, r3);
+    return 0;
+}
+#define EXT_FN(tag, n) static int SOFTFP sc_##tag##_##n(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return sc_ext_hit(#tag, n, a, b, c, d); }
+EXT_FN(e9a,0) EXT_FN(e9a,1) EXT_FN(e9a,2) EXT_FN(e9a,3) EXT_FN(e9a,4) EXT_FN(e9a,5) EXT_FN(e9a,6)
+static void *const sc_e9a_table[7] = { sc_e9a_0, sc_e9a_1, sc_e9a_2, sc_e9a_3, sc_e9a_4, sc_e9a_5, sc_e9a_6 };
+EXT_FN(e69,0) EXT_FN(e69,1) EXT_FN(e69,2) EXT_FN(e69,3) EXT_FN(e69,4)
+static void *const sc_e69_table[5] = { sc_e69_0, sc_e69_1, sc_e69_2, sc_e69_3, sc_e69_4 };
+
+EXT_FN(dsc,0) EXT_FN(dsc,1) EXT_FN(dsc,2) EXT_FN(dsc,3) EXT_FN(dsc,4) EXT_FN(dsc,5)
+EXT_FN(dsc,6) EXT_FN(dsc,7) EXT_FN(dsc,8) EXT_FN(dsc,9) EXT_FN(dsc,10)
+static void *const sc_dsc_table[11] = { sc_dsc_0, sc_dsc_1, sc_dsc_2, sc_dsc_3, sc_dsc_4, sc_dsc_5, sc_dsc_6, sc_dsc_7, sc_dsc_8, sc_dsc_9, sc_dsc_10 };
+
 static int32_t sf_s3eExtGetHash(uint32_t hash, void *table, uint32_t size)
 {
-    if (hash == 0xcc0b4a28 && table && size == 20 * sizeof(void *)) {   /* s3eThread */
+    if (hash == 0xcacddd12 && table && size == 25 * sizeof(void *)) {   /* MarmaladeBass */
+        memcpy(table, sc_bass_table, size);
+        LOGI("s3eExtGetHash: MarmaladeBass stubbed (25 funcs)");
+        return S3E_RESULT_SUCCESS;
+    }
+    if (hash == 0x9ad74573 && table && size == 7 * sizeof(void *)) {
+        memcpy(table, sc_e9a_table, size);
+        LOGI("s3eExtGetHash: 0x9ad74573 stubbed (7 funcs)");
+        return S3E_RESULT_SUCCESS;
+    }
+    if (hash == 0x695e2042 && table && size == 5 * sizeof(void *)) {
+        memcpy(table, sc_e69_table, size);
+        LOGI("s3eExtGetHash: 0x695e2042 stubbed (5 funcs)");
+        return S3E_RESULT_SUCCESS;
+    }
+    if (hash == 0xe8378f6a && table && size == 11 * sizeof(void *)) {
+        memcpy(table, sc_dsc_table, size);
+        LOGI("s3eExtGetHash: DigitalStarCards stubbed (11 funcs)");
+        return S3E_RESULT_SUCCESS;
+    }
+    if (hash == 0xcc0b4a28 && table && (size == 20 * sizeof(void *) || size == 19 * sizeof(void *))) {   /* s3eThread */
         memcpy(table, sf_s3eThread_table, size);
         LOGI("s3eExtGetHash: s3eThread provided");
         return S3E_RESULT_SUCCESS;
@@ -466,6 +805,11 @@ static int32_t sf_s3eExtGetHash(uint32_t hash, void *table, uint32_t size)
     return S3E_RESULT_ERROR;
 }
 
+static int SOFTFP sc_device_backlight_on(void) {
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+    return 0;
+}
+
 const sf_export sf_exports_device[] = {
     { "s3eTimerGetMs", (void *)sf_s3eTimerGetMs },
     { "s3eTimerGetUST", (void *)sf_s3eTimerGetUST },
@@ -477,6 +821,7 @@ const sf_export sf_exports_device[] = {
     { "s3eDeviceYieldUntilEvent", (void *)sf_s3eDeviceYieldUntilEvent },
     { "s3eDeviceCheckQuitRequest", (void *)sf_s3eDeviceCheckQuitRequest },
     { "s3eDeviceRequestQuit", (void *)sf_s3eDeviceRequestQuit },
+    { "s3eDeviceBacklightOn", (void *)sc_device_backlight_on },
     { "s3eDeviceExit", (void *)sf_s3eDeviceExit },
     { "s3eDeviceAbort", (void *)sf_s3eDeviceAbort },
     { "s3eDeviceRegister", (void *)sf_s3eDeviceRegister },

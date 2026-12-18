@@ -215,49 +215,15 @@ static void add_touch(sf_input *in, int id, int x, int y)
 
 /* The joystick touch goes down at the centre and is then dragged, so the
  * game sees a press followed by motion, as from a finger. */
+extern void sc_toggle_fps(void);
+
 static void add_virtual_touches(sf_input *in)
 {
-    static int joy_down;
-    int dx = in->lx, dy = in->ly, i;
-
-    ensure_controls();
-    /* Only in a fight: elsewhere the same screen points are menu buttons. */
-    if (!sf_hud_in_fight()) {
-        joy_down = 0;
-        s_dash_dir = 0;
-        return;
-    }
-    if (dx * dx + dy * dy < s_deadzone * s_deadzone)
-        dx = dy = 0;
-    if (in->buttons & SF_BTN_LEFT)  dx = -127;
-    if (in->buttons & SF_BTN_RIGHT) dx = 127;
-    if (in->buttons & SF_BTN_UP)    dy = -127;
-    if (in->buttons & SF_BTN_DOWN)  dy = 127;
-    if (!s_dash_dir && (in->buttons & ~s_prev.buttons & (SF_BTN_L | SF_BTN_R))) {
-        s_dash_dir = (in->buttons & ~s_prev.buttons & SF_BTN_L) ? -1 : 1;
-        s_dash_start = sf_plat_time_us();
-    }
-    if (s_dash_dir) {
-        uint64_t phase = (sf_plat_time_us() - s_dash_start) / DASH_PHASE_US;
-        if (phase < 4) {
-            dx = (phase & 1) ? s_dash_dir * 127 : 0;
-            dy = 0;
-        } else {
-            s_dash_dir = 0;
-        }
-    }
-    if (dx || dy) {
-        if (joy_down)
-            add_touch(in, VPAD_ID, s_joy_x + dx * s_joy_r / 127, s_joy_y + dy * s_joy_r / 127);
-        else
-            add_touch(in, VPAD_ID, s_joy_x, s_joy_y);
-        joy_down = 1;
-    } else {
-        joy_down = 0;
-    }
-    for (i = 0; i < V_NBUTTONS; i++)
-        if (in->buttons & s_vbtn[i].btn)
-            add_touch(in, VPAD_ID + 1 + i, s_vbtn[i].x, s_vbtn[i].y);
+    uint32_t b = in->buttons;
+    if (b & SF_BTN_LEFT)  add_touch(in, 100,  65, 375);
+    if (b & SF_BTN_RIGHT) add_touch(in, 101, 165, 375);
+    if (b & SF_BTN_CROSS) add_touch(in, 102, 895, 365);
+    if (b & SF_BTN_START) add_touch(in, 103, 905,  52);
 }
 
 void sf_input_poll(void)
@@ -267,12 +233,10 @@ void sf_input_poll(void)
 
     memset(&in, 0, sizeof(in));
     sf_plat_input(&in);
+    extern void sc_ime_poll(void); sc_ime_poll();
     add_virtual_touches(&in);
-    if ((in.buttons & SF_BTN_SELECT) && !(s_prev.buttons & SF_BTN_SELECT) && sf_hud_in_fight()) {
-        s_touch_controls = !s_touch_controls;
-        save_controls();
-        sf_hud_apply(s_touch_controls);
-        LOGI("controls: touch controls %s", s_touch_controls ? "shown" : "hidden");
+    if ((in.buttons & SF_BTN_SELECT) && !(s_prev.buttons & SF_BTN_SELECT)) {
+        sc_toggle_fps();
     }
 
     /* touch releases */
@@ -290,6 +254,7 @@ void sf_input_poll(void)
     for (i = 0; i < in.touch_count; i++) {
         int j = find_touch(&s_prev, in.touch[i].id);
         if (j < 0) {
+            /* TOUCH_LOG removed to prevent I/O stutter on rapid taps */
             s3ePointerTouchEvent ev = { (uint32_t)in.touch[i].id, 1, in.touch[i].x, in.touch[i].y };
             s3ePointerEvent bev = { 1, 1, ev.x, ev.y };
             fire(s_ptr_cb[2].fn, s_ptr_cb[2].ud, &ev);
@@ -361,7 +326,76 @@ static int32_t sf_s3eKeyboardUnRegister(uint32_t id, s3eCallback fn)
 
 static int32_t sf_s3eKeyboardUpdate(void) { return S3E_RESULT_SUCCESS; }
 static int32_t sf_s3eKeyboardGetState(int32_t key) { return key >= 0 && key < 256 ? s_keys[key] : 0; }
-static int32_t sf_s3eKeyboardSetInt(uint32_t prop, int32_t v) { return S3E_RESULT_SUCCESS; }
+
+#include <psp2/ime_dialog.h>
+#include <psp2/common_dialog.h>
+#include <psp2/kernel/clib.h>
+#include <psp2/kernel/threadmgr.h>
+
+static int sc_ime_active = 0;
+int sc_ime_is_active(void) { return sc_ime_active; }
+static uint16_t sc_ime_buf[64];
+static uint16_t sc_ime_title[] = { 'N','a','m','e', 0 };
+static uint16_t sc_ime_init[]  = { 0 };
+
+static void sc_ime_open(void)
+{
+    SceImeDialogParam param;
+    if (sc_ime_active) return;
+    sceImeDialogParamInit(&param);
+    param.supportedLanguages = 0;
+    param.languagesForced = SCE_FALSE;
+    param.type = SCE_IME_TYPE_DEFAULT;
+    param.option = 0;
+    param.title = sc_ime_title;
+    param.maxTextLength = 16;
+    param.initialText = sc_ime_init;
+    param.inputTextBuffer = sc_ime_buf;
+    memset(sc_ime_buf, 0, sizeof(sc_ime_buf));
+    if (sceImeDialogInit(&param) >= 0) {
+        sc_ime_active = 1;
+        LOGI("IME: opened");
+    } else {
+        LOGW("IME: sceImeDialogInit failed");
+    }
+}
+
+void sc_ime_poll(void)
+{
+    SceCommonDialogStatus st;
+    if (!sc_ime_active) return;
+    st = sceImeDialogGetStatus();
+    if (st == SCE_COMMON_DIALOG_STATUS_FINISHED) {
+        SceImeDialogResult res;
+        memset(&res, 0, sizeof(res));
+        sceImeDialogGetResult(&res);
+        if (res.button == SCE_IME_DIALOG_BUTTON_ENTER) {
+            int i;
+            if (s_key_cb[1].fn) {
+                s3eKeyboardEvent ev;
+                LOGI("IME: cb0=%p cb1=%p", (void*)s_key_cb[0].fn, (void*)s_key_cb[1].fn);
+                if (s_key_cb[0].fn) {
+                    for (i = 0; i < 16; i++) {
+                        ev.key = 3; ev.pressed = 1; s_key_cb[0].fn(&ev, s_key_cb[0].ud);
+                        ev.pressed = 0; s_key_cb[0].fn(&ev, s_key_cb[0].ud);
+                    }
+                }
+                for (i = 0; i < 16 && sc_ime_buf[i]; i++) {
+                    ev.key = (int32_t)sc_ime_buf[i];
+                    ev.pressed = 1;
+                    s_key_cb[1].fn(&ev, s_key_cb[1].ud);
+                }
+                ev.key = 13; ev.pressed = 1;
+                s_key_cb[1].fn(&ev, s_key_cb[1].ud);
+            }
+            LOGI("IME: submitted");
+        }
+        sceImeDialogTerm();
+        sc_ime_active = 0;
+    }
+}
+
+static int32_t sf_s3eKeyboardSetInt(uint32_t prop, int32_t v) { LOGI("KeyboardSetInt(%u, %d)", prop, v); if (v) sc_ime_open(); return S3E_RESULT_SUCCESS; }
 
 /* No motion sensor on a PSTV and tilt makes no sense for a fighting game:
  * report the accelerometer as unavailable. */

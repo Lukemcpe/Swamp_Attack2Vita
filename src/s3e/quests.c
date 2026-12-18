@@ -301,6 +301,7 @@ static const char *quest_file(const char *name, int *hash)
 
 int sf_quests_wants(const char *name)
 {
+    return 0;
     int hash;
     return sf_option_remove_online() && quest_file(name, &hash) != NULL;
 }

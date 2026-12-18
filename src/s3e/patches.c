@@ -80,3 +80,85 @@ void sf_apply_patches(const sf_s3e_module *mod)
         sf_cheats_install(mod);
     }
 }
+
+volatile uint32_t sc_qguard_hits = 0;
+volatile uint32_t sc_qguard_last_r5 = 0;
+static uint8_t *sc_game_base = 0;
+static uint32_t sc_qguard_reported = 0;
+
+__attribute__((target("arm"), naked))
+static void sc_queue_guard(void)
+{
+    __asm__ volatile(
+        "cmp   r5, #0x80000000\n"
+        "bcc   1f\n"
+        "tst   r5, #3\n"
+        "bne   1f\n"
+        "ldr   r3, [r5, #4]\n"
+        "cmp   r3, #7\n"
+        "ldr   pc, [pc, #-4]\n"
+        ".word 0x980515e4\n"
+        "1:\n"
+        "ldr   r3, [r4, #0x8c]\n"
+        "str   r3, [r4, #0x7c]\n"
+        "ldr   r3, [r4, #0x90]\n"
+        "str   r3, [r4, #0x80]\n"
+        "ldr   r3, [r4, #0x94]\n"
+        "str   r3, [r4, #0x84]\n"
+        "ldr   r3, [r4, #0x98]\n"
+        "str   r3, [r4, #0x88]\n"
+        "ldr   r2, 2f\n"
+        "ldr   r3, [r2]\n"
+        "add   r3, r3, #1\n"
+        "str   r3, [r2]\n"
+        "ldr   r2, 3f\n"
+        "str   r5, [r2]\n"
+        "ldr   pc, [pc, #-4]\n"
+        ".word 0x98051674\n"
+        "2: .word sc_qguard_hits\n"
+        "3: .word sc_qguard_last_r5\n"
+    );
+}
+
+void sc_apply_fps_patch(int fps)
+{
+    uint32_t *a1, *a2, v1, v2;
+    if (!sc_game_base) return;
+    a1 = (uint32_t *)(sc_game_base + 0x3b9d0);
+    a2 = (uint32_t *)(sc_game_base + 0x3b9e8);
+    v1 = (fps == 60) ? 0xe2866010u : 0xe2866021u; /* add r6, r6, #16 vs #33 */
+    v2 = (fps == 60) ? 0x0350000fu : 0x03500020u; /* cmpeq r0, #15 vs #32 */
+    if ((*a1 == 0xe2866021u || *a1 == 0xe2866010u) && (*a2 == 0x03500020u || *a2 == 0x0350000fu)) {
+        sf_plat_write_text(a1, &v1, 4); sf_plat_flush(a1, 4);
+        sf_plat_write_text(a2, &v2, 4); sf_plat_flush(a2, 4);
+        LOGI("sc_fps_patch: set %d FPS", fps);
+    } else {
+        LOGW("sc_fps_patch: unexpected words %#x / %#x", (unsigned)*a1, (unsigned)*a2);
+    }
+}
+
+void sc_qguard_poll(void)
+{
+    uint32_t h = sc_qguard_hits;
+    if (h != sc_qguard_reported) {
+        sc_qguard_reported = h;
+        LOGW("sc_qguard: prevented crash #%u (bad r5=%#x)", (unsigned)h, (unsigned)sc_qguard_last_r5);
+    }
+}
+
+extern int sc_get_target_fps(void);
+
+void sc_apply_patches(const sf_s3e_module *mod)
+{
+    uint32_t *at = (uint32_t *)(mod->base + 0x515dc);
+    sc_game_base = (uint8_t *)mod->base;
+    if (mod->base == 0x98000000u && at[0] == 0xe5953004u && at[1] == 0xe3530007u) {
+        uint32_t jmp[2] = { 0xe51ff004u, (uint32_t)sc_queue_guard };
+        sf_plat_write_text(at, jmp, 8);
+        sf_plat_flush(at, 8);
+        LOGI("sc_qguard: installed at 0x980515dc -> %p", (void *)sc_queue_guard);
+    } else {
+        LOGW("sc_qguard: skipped (base=%p w0=%#x w1=%#x)", (void *)mod->base, (unsigned)at[0], (unsigned)at[1]);
+    }
+    sc_apply_fps_patch(sc_get_target_fps());
+}

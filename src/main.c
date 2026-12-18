@@ -1,6 +1,6 @@
 /* Shadow Fight 2 -- PS Vita loader.
  *
- * Maps the game's Marmalade XE3U image (ShadowFight2.s3e.raw, made by
+ * Maps the game's Marmalade XE3U image (Supercow.s3e.raw, made by
  * scripts/prepare_game.sh) into memory with kubridge, points its import
  * slots at our s3e/EGL/GLES shims (src/s3e/), and runs its entry point on
  * a thread with a big stack. There is no libs3e_android.so involved: we
@@ -9,6 +9,8 @@
 
 #include "loader/s3e_loader.h"
 #include "platform/log.h"
+
+
 #include "platform/platform.h"
 #include "s3e/s3e_internal.h"
 
@@ -136,6 +138,86 @@ static void install_exception_handlers(void)
                  "crashes will only show up as psp2core dumps", (unsigned)type);
 }
 
+#include <lzma.h>
+static int sc_try_unpack_s3e(const char *dst_path, char *err_buf, size_t err_sz)
+{
+    char src_path[300];
+    FILE *fi, *fo;
+    long in_sz;
+    uint8_t *inbuf = NULL, *outbuf = NULL;
+    lzma_stream strm = LZMA_STREAM_INIT;
+    lzma_ret ret = LZMA_OK;
+    int ok = 0;
+
+    snprintf(src_path, sizeof(src_path), "%s/SupercowAndroidPaid.s3e", sf_data_dir);
+    fi = fopen(src_path, "rb");
+    if (!fi) {
+        snprintf(err_buf, err_sz, "Missing %s", src_path);
+        return 0;
+    }
+    fseek(fi, 0, SEEK_END);
+    in_sz = ftell(fi);
+    fseek(fi, 0, SEEK_SET);
+    if (in_sz <= 13 || in_sz > 16 * 1024 * 1024) {
+        snprintf(err_buf, err_sz, "Bad size (%ld) for %s", in_sz, src_path);
+        fclose(fi);
+        return 0;
+    }
+    inbuf = (uint8_t *)malloc((size_t)in_sz);
+    outbuf = (uint8_t *)malloc(65536);
+    if (!inbuf || !outbuf) {
+        snprintf(err_buf, err_sz, "Out of memory unpacking s3e");
+        free(inbuf); free(outbuf); fclose(fi);
+        return 0;
+    }
+    if (fread(inbuf, 1, (size_t)in_sz, fi) != (size_t)in_sz) {
+        snprintf(err_buf, err_sz, "Read failed: %s", src_path);
+        free(inbuf); free(outbuf); fclose(fi);
+        return 0;
+    }
+    fclose(fi);
+    fo = fopen(dst_path, "wb");
+    if (!fo) {
+        snprintf(err_buf, err_sz, "Cannot write %s", dst_path);
+        free(inbuf); free(outbuf);
+        return 0;
+    }
+    ret = lzma_alone_decoder(&strm, 64 * 1024 * 1024);
+    if (ret != LZMA_OK) {
+        snprintf(err_buf, err_sz, "lzma_alone_decoder err=%d", (int)ret);
+        fclose(fo); remove(dst_path); free(inbuf); free(outbuf);
+        return 0;
+    }
+    strm.next_in = inbuf;
+    strm.avail_in = (size_t)in_sz;
+    for (;;) {
+        strm.next_out = outbuf;
+        strm.avail_out = 65536;
+        ret = lzma_code(&strm, LZMA_FINISH);
+        if (strm.avail_out < 65536) {
+            size_t wr = 65536 - strm.avail_out;
+            if (fwrite(outbuf, 1, wr, fo) != wr) {
+                snprintf(err_buf, err_sz, "Write failed: %s", dst_path);
+                break;
+            }
+        }
+        if (ret == LZMA_STREAM_END) { ok = 1; break; }
+        if (ret != LZMA_OK) {
+            snprintf(err_buf, err_sz, "lzma_code err=%d", (int)ret);
+            break;
+        }
+    }
+    lzma_end(&strm);
+    fclose(fo);
+    free(inbuf);
+    free(outbuf);
+    if (!ok) {
+        remove(dst_path);
+        return 0;
+    }
+    return 1;
+}
+
 int main(void)
 {
     SceAppUtilInitParam init;
@@ -169,10 +251,13 @@ int main(void)
     if (!file_exists("ur0:data/libshacccg.suprx") && !file_exists("ur0:data/external/libshacccg.suprx"))
         fatal("ur0:data/libshacccg.suprx is missing.\n\n"
               "It is the shader compiler vitaGL needs. Extract it with ShaRKBR33D.");
-    snprintf(s3e_path, sizeof(s3e_path), "%s/ShadowFight2.s3e.raw", sf_data_dir);
-    if (!file_exists(s3e_path))
-        fatal("%s is missing.\n\n"
-              "Copy the game data (game_out/) to %s/.", s3e_path, sf_data_dir);
+    snprintf(s3e_path, sizeof(s3e_path), "%s/Supercow.s3e.raw", sf_data_dir);
+    if (!file_exists(s3e_path)) {
+        char uerr[256] = "unknown error";
+        if (!sc_try_unpack_s3e(s3e_path, uerr, sizeof(uerr)))
+            fatal("Failed to unpack SupercowAndroidPaid.s3e.\n\n%s\n\n"
+                  "Copy game assets to %s/.", uerr, sf_data_dir);
+    }
 
     /* kubridge is linked weakly, so a missing plugin shows up here as a
      * readable message instead of an import failure at boot. */
@@ -198,8 +283,8 @@ int main(void)
     LOGI("%d imports left unresolved", sf_game.unresolved);
     log_free_memory("after mapping the game");
     sf_device_init(sf_game.config);
-    sf_apply_patches(&sf_game);
-    sf_packs_register();
+    extern void sc_apply_patches(const sf_s3e_module *mod); sc_apply_patches(&sf_game);
+    /* sf_packs_register(); */
 
     /* The game's main thread gets core 0 to itself; its loader threads run
      * on core 1 and the audio mixer on core 2 (platform/vita.c). */
