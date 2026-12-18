@@ -90,11 +90,22 @@ __attribute__((target("arm"), naked))
 static void sc_queue_guard(void)
 {
     __asm__ volatile(
-        "cmp   r5, #0x80000000\n"
+        "cmp   r5, #0x81000000\n"
         "bcc   1f\n"
+        "cmp   r5, #0x99000000\n"
+        "bcs   1f\n"
         "tst   r5, #3\n"
         "bne   1f\n"
         "ldr   r3, [r5, #4]\n"
+        "cmp   r3, #7\n"
+        "bhi   1f\n"
+        "bne   0f\n"
+        "ldr   r2, [r5]\n"
+        "cmp   r2, #0x81000000\n"
+        "bcc   1f\n"
+        "cmp   r2, #0x99000000\n"
+        "bcs   1f\n"
+        "0:\n"
         "cmp   r3, #7\n"
         "ldr   pc, [pc, #-4]\n"
         ".word 0x980515e4\n"
