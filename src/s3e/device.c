@@ -757,11 +757,11 @@ static int sc_bass_real(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t
         }
         return 0;
     }
-    if ((idx == 5 || idx == 8 || idx == 9 || idx == 15 || idx == 16) && r0 >= 0x2000u && r0 < (0x2000u + SC_MAX_SFX)) {
+    if ((idx == 5 || idx == 8 || idx == 9 || idx == 15) && r0 >= 0x2000u && r0 < (0x2000u + SC_MAX_SFX)) {
         sc_sfx_play_handle(r0, 0.9f);
         return 1;
     }
-    if ((idx == 5 || idx == 15 || idx == 16) && r1 >= 0x2000u && r1 < (0x2000u + SC_MAX_SFX)) {
+    if ((idx == 5 || idx == 15) && r1 >= 0x2000u && r1 < (0x2000u + SC_MAX_SFX)) {
         sc_sfx_play_handle(r1, 0.9f);
         return 1;
     }
@@ -774,7 +774,7 @@ static int sc_bass_real(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t
                 if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
                 if (old) stb_vorbis_close(old); return 1; }
     if (idx == 11 && r0 == 0x1001) { sc_bgm_playing = 0; return 1; }
-    if ((idx == 10 || idx == 11) && r0 >= 0x2000u && r0 < (0x2000u + SC_MAX_SFX)) { sc_sfx_stop_handle(r0); return 1; }
+    if ((idx == 10 || idx == 11 || idx == 16) && r0 >= 0x2000u && r0 < (0x2000u + SC_MAX_SFX)) { sc_sfx_stop_handle(r0); return 1; }
     return 0;
 }
 
