@@ -83,6 +83,7 @@ void sf_apply_patches(const sf_s3e_module *mod)
 
 volatile uint32_t sc_qguard_hits = 0;
 volatile uint32_t sc_qguard_last_r5 = 0;
+volatile uint32_t sc_qguard_last_r4 = 0;
 static uint8_t *sc_game_base = 0;
 static uint32_t sc_qguard_reported = 0;
 
@@ -110,7 +111,36 @@ static void sc_queue_guard(void)
         "ldr   pc, [pc, #-4]\n"
         ".word 0x980515e4\n"
         "1:\n"
+        "ldr   r2, 2f\n"
+        "ldr   r3, [r2]\n"
+        "add   r3, r3, #1\n"
+        "str   r3, [r2]\n"
+        "ldr   r2, 3f\n"
+        "str   r5, [r2]\n"
+        "ldr   r2, 4f\n"
+        "str   r4, [r2]\n"
         "ldr   r3, [r4, #0x8c]\n"
+        "ldr   r2, [r4, #0x90]\n"
+        "tst   r3, #3\n"
+        "bne   5f\n"
+        "cmp   r3, r2\n"
+        "bcc   5f\n"
+        "push  {r1}\n"
+        "ldr   r1, [r4, #0x94]\n"
+        "cmp   r3, r1\n"
+        "pop   {r1}\n"
+        "bcs   5f\n"
+        "b     6f\n"
+        "5:\n"
+        "cmp   r2, #0x81000000\n"
+        "bcc   6f\n"
+        "cmp   r2, #0x99000000\n"
+        "bcs   6f\n"
+        "tst   r2, #3\n"
+        "bne   6f\n"
+        "mov   r3, r2\n"
+        "str   r3, [r4, #0x8c]\n"
+        "6:\n"
         "str   r3, [r4, #0x7c]\n"
         "ldr   r3, [r4, #0x90]\n"
         "str   r3, [r4, #0x80]\n"
@@ -118,16 +148,11 @@ static void sc_queue_guard(void)
         "str   r3, [r4, #0x84]\n"
         "ldr   r3, [r4, #0x98]\n"
         "str   r3, [r4, #0x88]\n"
-        "ldr   r2, 2f\n"
-        "ldr   r3, [r2]\n"
-        "add   r3, r3, #1\n"
-        "str   r3, [r2]\n"
-        "ldr   r2, 3f\n"
-        "str   r5, [r2]\n"
         "ldr   pc, [pc, #-4]\n"
         ".word 0x98051674\n"
         "2: .word sc_qguard_hits\n"
         "3: .word sc_qguard_last_r5\n"
+        "4: .word sc_qguard_last_r4\n"
     );
 }
 
@@ -153,7 +178,16 @@ void sc_qguard_poll(void)
     uint32_t h = sc_qguard_hits;
     if (h != sc_qguard_reported) {
         sc_qguard_reported = h;
-        LOGW("sc_qguard: prevented crash #%u (bad r5=%#x)", (unsigned)h, (unsigned)sc_qguard_last_r5);
+        uint32_t *q = (uint32_t *)sc_qguard_last_r4;
+        if (q && (uintptr_t)q >= 0x81000000u && (uintptr_t)q < 0x99000000u && !((uintptr_t)q & 3u)) {
+            LOGW("sc_qguard: #%u bad r5=%#x r4=%p start=[%#x %#x %#x %#x] end=[%#x %#x %#x %#x]",
+                 (unsigned)h, (unsigned)sc_qguard_last_r5, (void *)q,
+                 (unsigned)q[0x7c/4], (unsigned)q[0x80/4], (unsigned)q[0x84/4], (unsigned)q[0x88/4],
+                 (unsigned)q[0x8c/4], (unsigned)q[0x90/4], (unsigned)q[0x94/4], (unsigned)q[0x98/4]);
+        } else {
+            LOGW("sc_qguard: prevented crash #%u (bad r5=%#x r4=%#x)",
+                 (unsigned)h, (unsigned)sc_qguard_last_r5, (unsigned)sc_qguard_last_r4);
+        }
     }
 }
 

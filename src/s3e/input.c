@@ -243,7 +243,7 @@ void sf_input_poll(void)
     memset(&in, 0, sizeof(in));
     ensure_controls();
     sf_plat_input(&in);
-    if (sc_is_pstv()) in.touch_count = 0;
+    /* Allow PS TV system touch pointer (L3/R3) in touch-only menus */
     extern void sc_ime_poll(void); sc_ime_poll();
     add_virtual_touches(&in);
     if ((in.buttons & SF_BTN_SELECT) && !(s_prev.buttons & SF_BTN_SELECT)) {

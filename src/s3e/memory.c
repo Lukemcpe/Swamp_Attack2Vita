@@ -112,7 +112,7 @@ static void sf_s3eFreeBase(void *ptr)
     }
     h = (sf_hdr *)((uint8_t *)ptr - HDR);
     if ((h->tag & 0xffff0000u) != MAGIC) {
-        LOGE("s3eFreeBase(%p): not one of our blocks", ptr);
+        LOGE("s3eFreeBase(%p): not one of our blocks (tag=%#x, lr=%p)", ptr, (unsigned)h->tag, __builtin_return_address(0));
         return;
     }
     cls = h->tag & 0xffff;

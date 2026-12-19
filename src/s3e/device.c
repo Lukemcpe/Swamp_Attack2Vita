@@ -182,7 +182,7 @@ void sc_toggle_fps(void) {
 static int64_t sf_s3eDeviceYield(int32_t ms)
 {
     sc_load_config();
-    if (sc_target_fps == 60 && ms > 16) ms = 16;
+    if (sc_target_fps == 60 && sf_thread_is_main()) ms = 0;
     uint64_t until = sf_time_ms() + (ms > 0 ? (uint32_t)ms : 0);
     if (!sf_thread_is_main()) {
         sf_plat_sleep_us(ms > 0 ? (uint32_t)ms * 1000 : 0);
@@ -602,14 +602,16 @@ static void sc_sfx_play_handle(uint32_t handle, float vol)
     if (slot < 0 || slot >= SC_MAX_SFX || !sc_sfx_bank[slot].used) return;
     if (vol < 0.0f) vol = 0.0f;
     if (vol > 1.5f) vol = 1.5f;
+    if (sc_audio_mtx_ok) sceKernelLockLwMutex(&sc_audio_mtx, 1, NULL);
     for (i = 0; i < SC_SFX_VOICES; i++) {
         if (!sc_sfx_voices[i].active) { free_v = i; break; }
         if (sc_sfx_voices[i].pos > sc_sfx_voices[free_v].pos) free_v = i;
     }
-    sc_sfx_voices[free_v].active = 1;
     sc_sfx_voices[free_v].sfx_id = slot;
     sc_sfx_voices[free_v].pos = 0;
     sc_sfx_voices[free_v].vol = vol;
+    sc_sfx_voices[free_v].active = 1;
+    if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
 }
 
 static void sc_sfx_stop_handle(uint32_t handle)
@@ -628,6 +630,7 @@ static void sc_sfx_stop_handle(uint32_t handle)
 static void sc_sfx_mix_into(int16_t *dst, int frames)
 {
     int v_idx, f;
+    if (sc_audio_mtx_ok) sceKernelLockLwMutex(&sc_audio_mtx, 1, NULL);
     for (v_idx = 0; v_idx < SC_SFX_VOICES; v_idx++) {
         sc_sfx_voice_t *vx = &sc_sfx_voices[v_idx];
         sc_sfx_sample_t *sx;
@@ -655,21 +658,22 @@ static void sc_sfx_mix_into(int16_t *dst, int frames)
         }
         if (vx->pos >= sx->samples) vx->active = 0;
     }
+    if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
 }
 
 static int sc_bass_audio_thread(SceSize args, void *argp)
 {
-    static int16_t buf[1024 * 2];
+    static int16_t buf[2048 * 2];
     (void)args; (void)argp;
     while (sc_audio_run) {
         int n = 0;
         if (sc_audio_mtx_ok) sceKernelLockLwMutex(&sc_audio_mtx, 1, NULL);
         if (sc_bgm_playing && sc_bgm_v) {
-            n = stb_vorbis_get_samples_short_interleaved(sc_bgm_v, 2, buf, 1024 * 2);
+            n = stb_vorbis_get_samples_short_interleaved(sc_bgm_v, 2, buf, 2048 * 2);
             if (n <= 0) {
                 if (sc_bgm_loop && sc_bgm_v) {
                     stb_vorbis_seek_start(sc_bgm_v);
-                    n = stb_vorbis_get_samples_short_interleaved(sc_bgm_v, 2, buf, 1024 * 2);
+                    n = stb_vorbis_get_samples_short_interleaved(sc_bgm_v, 2, buf, 2048 * 2);
                 } else {
                     sc_bgm_playing = 0;
                 }
@@ -681,13 +685,13 @@ static int sc_bass_audio_thread(SceSize args, void *argp)
             if (v < 0.0f) v = 0.0f;
             if (v > 1.0f) v = 1.0f;
             for (i = 0; i < n * 2; i++) buf[i] = (int16_t)(buf[i] * v);
-            if (n < 1024) memset(buf + n * 2, 0, (1024 - n) * 2 * sizeof(int16_t));
-            sc_sfx_mix_into(buf, 1024);
+            if (n < 2048) memset(buf + n * 2, 0, (2048 - n) * 2 * sizeof(int16_t));
+            sc_sfx_mix_into(buf, 2048);
             sceAudioOutOutput(sc_audio_port, buf);
             continue;
         }
         memset(buf, 0, sizeof(buf));
-        sc_sfx_mix_into(buf, 1024);
+        sc_sfx_mix_into(buf, 2048);
         sceAudioOutOutput(sc_audio_port, buf);
     }
     return 0;
@@ -698,13 +702,13 @@ static int sc_bass_real(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t
     if (idx == 0) {
         if (!sc_bass_inited) {
             sc_bass_inited = 1;
-            sc_audio_port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, 1024, 44100, SCE_AUDIO_OUT_MODE_STEREO);
+            sc_audio_port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, 2048, 44100, SCE_AUDIO_OUT_MODE_STEREO);
             if (sc_audio_port >= 0) {
                 int vol[2] = { SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB };
                 sceAudioOutSetVolume(sc_audio_port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vol);
                 if (!sc_audio_mtx_ok && sceKernelCreateLwMutex(&sc_audio_mtx, "sc_amtx", 0, 0, NULL) >= 0) sc_audio_mtx_ok = 1;
                 sc_audio_run = 1;
-                sc_audio_th = sceKernelCreateThread("sc_audio", sc_bass_audio_thread, 0x10000100, 0x20000, 0, 0, NULL);
+                sc_audio_th = sceKernelCreateThread("sc_audio", sc_bass_audio_thread, 0x10000100, 0x20000, 0, 0x00040000 /* SCE_KERNEL_CPU_MASK_USER_2 */, NULL);
                 if (sc_audio_th >= 0) sceKernelStartThread(sc_audio_th, 0, NULL);
             }
             LOGI("BASS_Init: port=%d th=%d", sc_audio_port, (int)sc_audio_th);
