@@ -15,7 +15,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME  "Supercow")
 set(VITA_TITLEID   "SPCW00001")
-set(VITA_VERSION   "01.00")
+set(VITA_VERSION "01.02")
 
 # --- tunables --------------------------------------------------------------
 # Where the game sends its live UDP log. Passed in by scripts/build.sh so the
