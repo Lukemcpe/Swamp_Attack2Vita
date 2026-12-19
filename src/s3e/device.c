@@ -612,6 +612,19 @@ static void sc_sfx_play_handle(uint32_t handle, float vol)
     sc_sfx_voices[free_v].vol = vol;
 }
 
+static void sc_sfx_stop_handle(uint32_t handle)
+{
+    int slot = (int)handle - 0x2000;
+    int i;
+    if (slot < 0 || slot >= SC_MAX_SFX) return;
+    if (sc_audio_mtx_ok) sceKernelLockLwMutex(&sc_audio_mtx, 1, NULL);
+    for (i = 0; i < SC_SFX_VOICES; i++) {
+        if (sc_sfx_voices[i].active && sc_sfx_voices[i].sfx_id == slot)
+            sc_sfx_voices[i].active = 0;
+    }
+    if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
+}
+
 static void sc_sfx_mix_into(int16_t *dst, int frames)
 {
     int v_idx, f;
@@ -761,6 +774,7 @@ static int sc_bass_real(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t
                 if (sc_audio_mtx_ok) sceKernelUnlockLwMutex(&sc_audio_mtx, 1);
                 if (old) stb_vorbis_close(old); return 1; }
     if (idx == 11 && r0 == 0x1001) { sc_bgm_playing = 0; return 1; }
+    if ((idx == 10 || idx == 11) && r0 >= 0x2000u && r0 < (0x2000u + SC_MAX_SFX)) { sc_sfx_stop_handle(r0); return 1; }
     return 0;
 }
 
