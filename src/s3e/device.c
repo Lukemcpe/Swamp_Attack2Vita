@@ -1,4 +1,6 @@
 #include <psp2/kernel/processmgr.h>
+#include <psp2/apputil.h>
+#include <psp2/system_param.h>
 /* s3eDevice, s3eTimer, s3eDebug, s3eConfig, s3eSurface, s3eGL and s3eExt.
  * Enum values come from Marmalade's own headers (preserved in preprocessed
  * .ii files of open-source extensions) or from decompiling
@@ -104,8 +106,19 @@ int sf_quit_requested(void) { return s_quit; }
  * cocos2d's touch dictionary (link 0x4a02f8cc). */
 
 static int sc_cfg_loaded = 0;
-static int sc_lang = 1;      /* 16 = Russian, 1 = English */
+static int sc_lang = 1;        /* 16 = Russian, 1 = English */
 static int sc_target_fps = 30; /* 30 or 60 */
+static int sc_tex_filter = 0;  /* 0 = default, 1 = linear, 2 = nearest */
+static int sc_hide_arrows = 0; /* 0 = show, 1 = hide movement arrows */
+
+static int sc_detect_sys_lang(void)
+{
+    int lang = SCE_SYSTEM_PARAM_LANG_ENGLISH_US;
+    if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &lang) == 0 &&
+        lang == SCE_SYSTEM_PARAM_LANG_RUSSIAN)
+        return 16;
+    return 1;
+}
 
 static void sc_load_config(void)
 {
@@ -113,26 +126,51 @@ static void sc_load_config(void)
     FILE *f;
     if (sc_cfg_loaded) return;
     sc_cfg_loaded = 1;
+    sc_lang = sc_detect_sys_lang();
     snprintf(path, sizeof(path), "%s/config.txt", sf_data_dir);
     f = fopen(path, "r");
     if (!f) {
         f = fopen(path, "w");
         if (f) {
-            fprintf(f, "# Supercow Vita config\n# language = en  (or ru)\nlanguage = en\n# fps = 30  (or 60)\nfps = 30\n");
+            fprintf(f,
+                "# Supercow Vita config\n"
+                "# language = auto  (auto, en, or ru)\n"
+                "language = auto\n"
+                "# fps = 30  (or 60)\n"
+                "fps = 30\n"
+                "# filter = default  (default, linear, or nearest)\n"
+                "filter = default\n"
+                "# hide_arrows = 0  (0 = show, 1 = hide movement arrows)\n"
+                "hide_arrows = 0\n");
             fclose(f);
         }
         return;
     }
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#') continue;
-        if (strstr(line, "language") && strstr(line, "en")) sc_lang = 1;
-        else if (strstr(line, "language") && strstr(line, "ru")) sc_lang = 16;
+        if (strstr(line, "language")) {
+            if (strstr(line, "auto")) sc_lang = sc_detect_sys_lang();
+            else if (strstr(line, "en")) sc_lang = 1;
+            else if (strstr(line, "ru")) sc_lang = 16;
+        }
         if (strstr(line, "fps") && strstr(line, "60")) sc_target_fps = 60;
         else if (strstr(line, "fps") && strstr(line, "30")) sc_target_fps = 30;
+        if (strstr(line, "hide_arrows")) {
+            if (strstr(line, "1")) sc_hide_arrows = 1;
+            else if (strstr(line, "0")) sc_hide_arrows = 0;
+        }
+        if (strstr(line, "filter")) {
+            if (strstr(line, "linear")) sc_tex_filter = 1;
+            else if (strstr(line, "nearest")) sc_tex_filter = 2;
+            else if (strstr(line, "default")) sc_tex_filter = 0;
+        }
     }
     fclose(f);
-    LOGI("config: language=%d (%s), target_fps=%d", sc_lang, sc_lang == 16 ? "ru" : "en", sc_target_fps);
+    LOGI("config: language=%d (%s), target_fps=%d, filter=%d",
+         sc_lang, sc_lang == 16 ? "ru" : "en", sc_target_fps, sc_tex_filter);
 }
+int sc_get_tex_filter(void) { sc_load_config(); return sc_tex_filter; }
+int sc_get_hide_arrows(void) { sc_load_config(); return sc_hide_arrows; }
 int sc_get_target_fps(void) { sc_load_config(); return sc_target_fps; }
 void sc_toggle_fps(void) {
     sc_load_config();

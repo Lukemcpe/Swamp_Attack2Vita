@@ -401,8 +401,39 @@ static sf_file *sf_s3eFileOpen(const char *name, const char *mode)
 }
 
 /* Quest scripts are read edited (quests.c); everything else as is. */
+extern int sc_get_hide_arrows(void);
+static int sc_is_arrow_tex(const char *name)
+{
+    const char *base;
+    if (!name || !sc_get_hide_arrows()) return 0;
+    base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    return !strcasecmp(base, "button_control3_left.tga") ||
+           !strcasecmp(base, "button_control3_right.tga") ||
+           !strcasecmp(base, "button_control3_up.tga") ||
+           !strcasecmp(base, "button_control3lh.tga") ||
+           !strcasecmp(base, "button_control3rh.tga");
+}
+
 static sf_file *sf_s3eFileOpen_(const char *name, const char *mode)
 {
+    if (name && mode && !is_writable_mode(mode) && sc_is_arrow_tex(name)) {
+        static const uint8_t tga1x1[22] = {
+            0,0,2, 0,0,0,0,0, 0,0,0,0, 1,0,1,0, 32,0x08, 0,0,0,0
+        };
+        uint8_t *buf = (uint8_t *)malloc(sizeof(tga1x1));
+        sf_file *f;
+        if (buf && (f = calloc(1, sizeof(*f)))) {
+            memcpy(buf, tga1x1, sizeof(tga1x1));
+            f->kind = 3;
+            f->mem = buf;
+            f->mem_size = sizeof(tga1x1);
+            f->mem_owned = 1;
+            LOGI("hide_arrows: hid %s", name);
+            return f;
+        }
+        free(buf);
+    }
     if (name && mode && !is_writable_mode(mode) && sf_quests_wants(name)) {
         uint32_t size = 0;
         void *data = sf_quests_load(name, &size);

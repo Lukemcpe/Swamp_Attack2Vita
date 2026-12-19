@@ -472,6 +472,21 @@ static void t_glGenTextures(GLint n, GLuint *ids)
     }
 }
 
+extern int sc_get_tex_filter(void);
+static void t_glTexParameteri(GLenum target, GLenum pname, GLint param)
+{
+    static void (*fn)(GLenum, GLenum, GLint);
+    int mode = sc_get_tex_filter();
+    if (!fn)
+        fn = (void (*)(GLenum, GLenum, GLint))gl_proc("glTexParameteri");
+    if (mode != 0 && (pname == 0x2801 || pname == 0x2800)) {
+        int mip = (param == 0x2700 || param == 0x2701 || param == 0x2702 || param == 0x2703);
+        if (mode == 1)      param = (pname == 0x2801 && mip) ? 0x2703 : 0x2601; /* LINEAR */
+        else if (mode == 2) param = (pname == 0x2801 && mip) ? 0x2700 : 0x2600; /* NEAREST */
+    }
+    if (fn) fn(target, pname, param);
+}
+
 static void t_glBindTexture(GLenum target, GLuint tex)
 {
     static void (*fn)(GLenum, GLuint);
@@ -735,6 +750,7 @@ const sf_export sf_exports_gl[] = {
     { "glCompileShader", (void *)t_glCompileShader },
     { "glLinkProgram", (void *)t_glLinkProgram },
     { "glTexImage2D", (void *)t_glTexImage2D },
+    { "glTexParameteri", (void *)t_glTexParameteri },
     { "glDeleteTextures", (void *)t_glDeleteTextures },
     { "glBindTexture", (void *)t_glBindTexture },
     { "glGenTextures", (void *)t_glGenTextures },

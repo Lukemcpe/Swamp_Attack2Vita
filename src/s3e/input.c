@@ -217,11 +217,20 @@ static void add_touch(sf_input *in, int id, int x, int y)
  * game sees a press followed by motion, as from a finger. */
 extern void sc_toggle_fps(void);
 
+#include <psp2/vshbridge.h>
+static int sc_is_pstv(void)
+{
+    static int v = -1;
+    if (v < 0) v = (vshSblAimgrIsDolce() != 0);
+    return v;
+}
+
 static void add_virtual_touches(sf_input *in)
 {
     uint32_t b = in->buttons;
-    if (b & SF_BTN_LEFT)  add_touch(in, 100,  65, 375);
-    if (b & SF_BTN_RIGHT) add_touch(in, 101, 165, 375);
+    if ((b & SF_BTN_LEFT)  || in->lx < -s_deadzone) add_touch(in, 100,  65, 375);
+    if ((b & SF_BTN_RIGHT) || in->lx >  s_deadzone) add_touch(in, 101, 165, 375);
+    if (b & (SF_BTN_DOWN | SF_BTN_CIRCLE)) add_touch(in, 104, 495, 520);
     if (b & SF_BTN_CROSS) add_touch(in, 102, 895, 365);
     if (b & SF_BTN_START) add_touch(in, 103, 905,  52);
 }
@@ -232,7 +241,9 @@ void sf_input_poll(void)
     int i;
 
     memset(&in, 0, sizeof(in));
+    ensure_controls();
     sf_plat_input(&in);
+    if (sc_is_pstv()) in.touch_count = 0;
     extern void sc_ime_poll(void); sc_ime_poll();
     add_virtual_touches(&in);
     if ((in.buttons & SF_BTN_SELECT) && !(s_prev.buttons & SF_BTN_SELECT)) {

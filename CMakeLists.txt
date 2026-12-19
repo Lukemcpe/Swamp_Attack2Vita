@@ -34,7 +34,6 @@ add_compile_options(
 # -g keeps the DWARF needed to symbolise psp2core dumps. It never reaches the
 # Vita: vita-elf-create strips before packaging.
 add_compile_options(-O2 -DNDEBUG)
-add_compile_definitions(SF_RELEASE=1)
 
 add_compile_definitions(
   SF_LOG_HOST="${SF_LOG_HOST}"
