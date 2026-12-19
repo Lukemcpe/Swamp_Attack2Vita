@@ -1,53 +1,68 @@
 # Supercow for PS Vita
 
-PS Vita wrapper/port of **Supercow** (Android Paid release) built on top of the MIT-licensed Marmalade `XE3U` loader [`shadowfight2-vita`](https://github.com/franciscoclou/shadowfight2-vita) by Francisco Lourenço.
+PS Vita port wrapper for **Supercow** (originally by Nevosoft), built on top of the Marmalade `XE3U` loader from [shadowfight2-vita](https://github.com/franciscoclou/shadowfight2-vita).
 
-> **Note:** This repository contains **only** the loader source code and Vita metadata. No copyrighted game assets or binaries are included.
+> **Note:** This repository contains **no copyrighted game assets or binaries**. You must supply your own legally obtained Android Paid game files.
 
 ## Features
-- Native **960×544** rendering via `vitaGL`
-- **30 / 60 FPS** live toggle via **Select**
-- Virtual touch buttons + hardware controls (**D-pad Left/Right** to move, **Cross (X)** to jump, **Start** to pause)
-- `SceImeDialog` support for entering player save names
-- Audio streaming via `stb_vorbis` with a thread-safe audio mutex
-- Automatic `LZMA_ALONE` unpacking of `SupercowAndroidPaid.s3e` on first launch
-- Language selection via `ux0:data/supercow/config.txt` (`language = en` or `language = ru`)
+- Single universal VPK with **automatic PS Vita system language detection** (Russian / English)
+- **Live 30 / 60 FPS toggle** via `SELECT`
+- **Analog stick & D-pad support**, plus **Circle (`O`)** and **D-pad Down** mapped to look-down
+- **PSTV support** (automatically disables front touch input on TV)
+- **On-screen movement button hiding** (`hide_arrows = 1`)
+- **Texture filtering override** (`default` / `linear` / `nearest`)
+- Native **SceImeDialog** keyboard input
+- OGG music streaming via `stb_vorbis` + `sceAudioOut`
+- Hardened input queue validation (`sc_queue_guard`) and allocator guards
 
-## Requirements
-- PS Vita with `kubridge` installed (and `libshacccg.suprx` for shader compilation via `vitaShaRK`)
-- Legal copy of the **Android Paid** version of Supercow (`SupercowAndroidPaid.s3e` and `uploads.dz` with accompanying asset folders)
-
-## Installation
-1. Install `Supercow.vpk` from the [Releases](../../releases) page.
-2. Copy the game files from your Android Paid copy into `ux0:data/supercow/`:
+## Requirements & Installation
+1. Install `Supercow.vpk` from the [Releases](https://github.com/Lukemcpe/supercow-vita/releases) page.
+2. Copy your own Android **Paid** game files into `ux0:data/supercow/`:
    - `SupercowAndroidPaid.s3e`
    - `uploads.dz`
-   - `archive/`
-   - `music/`
-   - `activityHandlers/`, `FBDialog.bundle/`, `files`, `s3eWebView`, `settings`, `splash`, `splash1`
-3. Launch **Supercow** from LiveArea. On first launch, `SupercowAndroidPaid.s3e` is unpacked automatically.
+   - `music/*.ogg` (optional background music)
+3. Launch **Supercow** from the LiveArea.
 
 ## Controls
-- **D-pad Left / Right** (or touch arrows): Move
-- **Cross (X)** (or touch button): Jump
-- **Start**: Pause / Menu
-- **Select**: Toggle between 30 FPS and 60 FPS
+| Button | Action |
+| --- | --- |
+| D-pad Left / Right or Left Stick | Move |
+| Cross (`X`) | Jump |
+| D-pad Down or Circle (`O`) | Look down |
+| Start | Pause / Menu |
+| Select | Toggle 30 / 60 FPS |
+| Touchscreen | Full touch support (disabled on PSTV) |
 
-## Building
-Requires [VitaSDK](https://vitasdk.org/) with `vitaGL`, `vitaShaRK`, and `liblzma`:
+## Configuration (`ux0:data/supercow/config.txt`)
+The config file is auto-generated on first launch. Edit it and restart the game to apply changes:
 
+| Key | Values | Default | Description |
+| --- | --- | --- | --- |
+| `language` | `auto`, `en`, `ru` | `auto` | System language auto-detection or forced language |
+| `target_fps` | `30`, `60` | `60` | Starting frame rate (can be toggled live with `SELECT`) |
+| `filter` | `default`, `linear`, `nearest` | `default` | Texture filtering override (`default` keeps the game's own setting) |
+| `hide_arrows` | `0`, `1` | `0` | Set to `1` to hide on-screen movement arrow buttons |
+
+Example `config.txt`:
+```ini
+language = auto
+target_fps = 60
+filter = default
+hide_arrows = 0
+```
+
+The analog stick deadzone (0–127, default `40`) can be tuned in `ux0:data/supercow/controls.txt` via the `joystick` line.
+
+## Building from Source
+Requires [VitaSDK](https://vitasdk.org/), `vitaGL`, and `vitaShaRK`.
+
+To build both Release (`Supercow.vpk`, no logs) and Debug (`Supercow_debug.vpk`, with logging):
 ```bash
-export VITASDK=/usr/local/vitasdk
-export PATH=$VITASDK/bin:$PATH
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake
-cmake --build build -j4
+./scripts/build_both.sh
 ```
 
 ## Credits & Licenses
-- **Port wrapper / loader base:** [`shadowfight2-vita`](https://github.com/franciscoclou/shadowfight2-vita) — Copyright (c) 2026 Francisco Lourenço (**MIT License**)
-- **Graphics:** [`vitaGL`](https://github.com/Rinnegatamante/vitaGL) — Rinnegatamante (**LGPL**)
-- **Shader compiler:** [`vitaShaRK`](https://github.com/Rinnegatamante/vitaShaRK) — Rinnegatamante (**LGPL**)
-- **OGG decoding:** [`stb_vorbis`](https://github.com/nothings/stb) — Sean Barrett (**Public Domain / MIT**)
-- **Decompression:** `liblzma` / XZ Utils — Lasse Collin (**0BSD / Public Domain**)
-- **Runtime dependency:** [`kubridge`](https://github.com/TheOfficialFloW/kubridge) — TheOfficialFloW
-- **Toolchain:** VitaSDK team
+- Loader base: [shadowfight2-vita](https://github.com/franciscoclou/shadowfight2-vita) by Francisco Lourenço (**MIT License**)
+- Graphics & shaders: [vitaGL](https://github.com/Rinnegatamante/vitaGL) and [vitaShaRK](https://github.com/Rinnegatamante/vitaShaRK) by Rinnegatamante (**LGPL License**)
+- Audio decoding: `stb_vorbis` (Public Domain / MIT)
+- Supercow © Nevosoft
