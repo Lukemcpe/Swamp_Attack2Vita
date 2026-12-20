@@ -62,7 +62,12 @@ To build both Release (`Supercow.vpk`, no logs) and Debug (`Supercow_debug.vpk`,
 ```
 
 ## Credits & Licenses
-- Loader base: [shadowfight2-vita](https://github.com/franciscoclou/shadowfight2-vita) by Francisco Lourenço (**MIT License**)
-- Graphics & shaders: [vitaGL](https://github.com/Rinnegatamante/vitaGL) and [vitaShaRK](https://github.com/Rinnegatamante/vitaShaRK) by Rinnegatamante (**LGPL License**)
-- Audio decoding: `stb_vorbis` (Public Domain / MIT)
-- Supercow © Nevosoft
+
+- Loader base: **shadowfight2-vita** by Francisco Lourenço (MIT License)
+- Wrapper fork base: **Supercow Vita port**
+- Graphics & shaders: **vitaGL** and **vitaShaRK** by Rinnegatamante (LGPL License)
+- Audio decoding: **stb_vorbis** (Public Domain / MIT) & **minimp3**
+- **Swamp Attack** © Outfit7 / Moving Eye
+- **Supercow** © Nevosoft
+
+Wrapper code is licensed under the **MIT License** (see `LICENSE`). All original copyright notices from `shadowfight2-vita` and derivative contributors are preserved.
