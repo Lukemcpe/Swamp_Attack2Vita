@@ -19,7 +19,7 @@ Unofficial PS Vita wrapper/port of **Swamp Attack** (v3.0.1, Android / Marmalade
 - Your own **Swamp Attack v3.0.1** Android APK (`com.outfit7.movingeye.swampattack`).
 
 ## Installation
-
+0. You need cache  Game android v.3.0.1
 1. Install `SwampAttack.vpk` on your PS Vita via VitaShell.
 2. Create the data folder `ux0:data/swampattack/`.
 3. Copy the game data from your APK's `assets/` folder into `ux0:data/swampattack/` (you can skip `mmadsdk/`).
