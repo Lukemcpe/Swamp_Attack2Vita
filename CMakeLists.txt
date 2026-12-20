@@ -13,9 +13,9 @@ endif()
 project(shadowfight2 C CXX)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
-set(VITA_APP_NAME  "Supercow")
-set(VITA_TITLEID   "SPCW00001")
-set(VITA_VERSION "01.02")
+set(VITA_APP_NAME  "Swamp Attack")
+set(VITA_TITLEID   "SWMP00001")
+set(VITA_VERSION "01.00")
 
 # --- tunables --------------------------------------------------------------
 # Where the game sends its live UDP log. Passed in by scripts/build.sh so the
@@ -67,6 +67,7 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/s3e/ui_assets.S
 # vitaGL ships a C++ shader translator, so the final link must go through
 # the C++ driver even though the loader is C.
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
+target_link_options(${PROJECT_NAME} PRIVATE -Wl,-z,max-page-size=0x10000)
 
 target_link_libraries(${PROJECT_NAME}
   vitaGL
@@ -106,7 +107,7 @@ vita_create_self(eboot.bin ${PROJECT_NAME} UNSAFE)
 # default one: newlib's heap block fails and the app exits at boot.
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
 
-vita_create_vpk(Supercow.vpk ${VITA_TITLEID} eboot.bin
+vita_create_vpk(SwampAttack.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/icon0.png                     sce_sys/icon0.png

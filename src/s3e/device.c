@@ -823,6 +823,32 @@ EXT_FN(dsc,0) EXT_FN(dsc,1) EXT_FN(dsc,2) EXT_FN(dsc,3) EXT_FN(dsc,4) EXT_FN(dsc
 EXT_FN(dsc,6) EXT_FN(dsc,7) EXT_FN(dsc,8) EXT_FN(dsc,9) EXT_FN(dsc,10)
 static void *const sc_dsc_table[11] = { sc_dsc_0, sc_dsc_1, sc_dsc_2, sc_dsc_3, sc_dsc_4, sc_dsc_5, sc_dsc_6, sc_dsc_7, sc_dsc_8, sc_dsc_9, sc_dsc_10 };
 
+static uint8_t sa_o7_cnt[96];
+static int SOFTFP sa_o7_log(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
+    if (sa_o7_cnt[idx] < 3) {
+        sa_o7_cnt[idx]++;
+        LOGI("libO7[%d](%#x, %#x, %#x, %#x) -> 0", idx, (unsigned)r0, (unsigned)r1, (unsigned)r2, (unsigned)r3);
+    }
+    return 0;
+}
+#define O7_FN(n) static int SOFTFP sa_o7_##n(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return sa_o7_log(n, a, b, c, d); }
+O7_FN(0) O7_FN(1) O7_FN(2) O7_FN(3) O7_FN(4) O7_FN(5) O7_FN(6) O7_FN(7) O7_FN(8) O7_FN(9) O7_FN(10) O7_FN(11) O7_FN(12) O7_FN(13) O7_FN(14) O7_FN(15) O7_FN(16) O7_FN(17) O7_FN(18) O7_FN(19) O7_FN(20) O7_FN(21) O7_FN(22) O7_FN(23) O7_FN(24) O7_FN(25) O7_FN(26) O7_FN(27) O7_FN(28) O7_FN(29) O7_FN(30) O7_FN(31) O7_FN(32) O7_FN(33) O7_FN(34) O7_FN(35) O7_FN(36) O7_FN(37) O7_FN(38) O7_FN(39) O7_FN(40) O7_FN(41) O7_FN(42) O7_FN(43) O7_FN(44) O7_FN(45) O7_FN(46) O7_FN(47) O7_FN(48) O7_FN(49) O7_FN(50) O7_FN(51) O7_FN(52) O7_FN(53) O7_FN(54) O7_FN(55) O7_FN(56) O7_FN(57) O7_FN(58) O7_FN(59) O7_FN(60) O7_FN(61) O7_FN(62) O7_FN(63) O7_FN(64) O7_FN(65) O7_FN(66) O7_FN(67) O7_FN(68) O7_FN(69) O7_FN(70) O7_FN(71) O7_FN(72) O7_FN(73) O7_FN(74) O7_FN(75) O7_FN(76) O7_FN(77) O7_FN(78) O7_FN(79) O7_FN(80) O7_FN(81) O7_FN(82) O7_FN(83) O7_FN(84) O7_FN(85) O7_FN(86) O7_FN(87) O7_FN(88) O7_FN(89) O7_FN(90) O7_FN(91) O7_FN(92) O7_FN(93) O7_FN(94) O7_FN(95)
+static void *const sa_o7_table[96] = { sa_o7_0, sa_o7_1, sa_o7_2, sa_o7_3, sa_o7_4, sa_o7_5, sa_o7_6, sa_o7_7, sa_o7_8, sa_o7_9, sa_o7_10, sa_o7_11, sa_o7_12, sa_o7_13, sa_o7_14, sa_o7_15, sa_o7_16, sa_o7_17, sa_o7_18, sa_o7_19, sa_o7_20, sa_o7_21, sa_o7_22, sa_o7_23, sa_o7_24, sa_o7_25, sa_o7_26, sa_o7_27, sa_o7_28, sa_o7_29, sa_o7_30, sa_o7_31, sa_o7_32, sa_o7_33, sa_o7_34, sa_o7_35, sa_o7_36, sa_o7_37, sa_o7_38, sa_o7_39, sa_o7_40, sa_o7_41, sa_o7_42, sa_o7_43, sa_o7_44, sa_o7_45, sa_o7_46, sa_o7_47, sa_o7_48, sa_o7_49, sa_o7_50, sa_o7_51, sa_o7_52, sa_o7_53, sa_o7_54, sa_o7_55, sa_o7_56, sa_o7_57, sa_o7_58, sa_o7_59, sa_o7_60, sa_o7_61, sa_o7_62, sa_o7_63, sa_o7_64, sa_o7_65, sa_o7_66, sa_o7_67, sa_o7_68, sa_o7_69, sa_o7_70, sa_o7_71, sa_o7_72, sa_o7_73, sa_o7_74, sa_o7_75, sa_o7_76, sa_o7_77, sa_o7_78, sa_o7_79, sa_o7_80, sa_o7_81, sa_o7_82, sa_o7_83, sa_o7_84, sa_o7_85, sa_o7_86, sa_o7_87, sa_o7_88, sa_o7_89, sa_o7_90, sa_o7_91, sa_o7_92, sa_o7_93, sa_o7_94, sa_o7_95 };
+
+static uint8_t sa_oal_cnt[32];
+static int SOFTFP sa_oal_log(int idx, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
+    if (sa_oal_cnt[idx] < 5) {
+        sa_oal_cnt[idx]++;
+        LOGI("openalext[%d](%#x, %#x, %#x, %#x) -> 0", idx, (unsigned)r0, (unsigned)r1, (unsigned)r2, (unsigned)r3);
+    }
+    return 0;
+}
+#define OAL_FN(n) static int SOFTFP sa_oal_##n(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return sa_oal_log(n, a, b, c, d); }
+OAL_FN(0) OAL_FN(1) OAL_FN(2) OAL_FN(3) OAL_FN(4) OAL_FN(5) OAL_FN(6) OAL_FN(7) OAL_FN(8) OAL_FN(9) OAL_FN(10) OAL_FN(11) OAL_FN(12) OAL_FN(13) OAL_FN(14) OAL_FN(15) OAL_FN(16) OAL_FN(17) OAL_FN(18) OAL_FN(19) OAL_FN(20) OAL_FN(21) OAL_FN(22) OAL_FN(23) OAL_FN(24) OAL_FN(25) OAL_FN(26) OAL_FN(27) OAL_FN(28) OAL_FN(29) OAL_FN(30) OAL_FN(31)
+static void *const sa_oal_table[32] = { sa_oal_0, sa_oal_1, sa_oal_2, sa_oal_3, sa_oal_4, sa_oal_5, sa_oal_6, sa_oal_7, sa_oal_8, sa_oal_9, sa_oal_10, sa_oal_11, sa_oal_12, sa_oal_13, sa_oal_14, sa_oal_15, sa_oal_16, sa_oal_17, sa_oal_18, sa_oal_19, sa_oal_20, sa_oal_21, sa_oal_22, sa_oal_23, sa_oal_24, sa_oal_25, sa_oal_26, sa_oal_27, sa_oal_28, sa_oal_29, sa_oal_30, sa_oal_31 };
+
+static int SOFTFP sa_ext_stub(void) { return 0; }
+
 static int32_t sf_s3eExtGetHash(uint32_t hash, void *table, uint32_t size)
 {
     if (hash == 0xcacddd12 && table && size == 25 * sizeof(void *)) {   /* MarmaladeBass */
@@ -853,6 +879,30 @@ static int32_t sf_s3eExtGetHash(uint32_t hash, void *table, uint32_t size)
     if (hash == 0x91a0de04 && table && size == sizeof(void *)) {
         *(const void **)table = (const void *)sf_s3eDeviceUniqueIDGet;
         LOGI("s3eExtGetHash: s3eDeviceUniqueID provided (%s)", sf_plat_device_id());
+        return S3E_RESULT_SUCCESS;
+    }
+    if (hash == 0x37485935 && table && size == 128) {   /* openalext (32 funcs) */
+        extern void *const *sf_oal_get_table(void);
+        memcpy(table, sf_oal_get_table(), size);
+        LOGI("s3eExtGetHash: openalext mixer provided (32 funcs)");
+        return S3E_RESULT_SUCCESS;
+    }
+    /* TEST: libO7 unavailable */ if (hash == 0x0fdc99c2) { LOGI("s3eExtGetHash: libO7 -> unavailable"); return S3E_RESULT_ERROR; }
+    if (hash == 0x0fdc99c2 && table && size == 384) {   /* libO7 (96 funcs) */
+        memcpy(table, sa_o7_table, size);
+        LOGI("s3eExtGetHash: libO7 stubbed+logged (96 funcs)");
+        return S3E_RESULT_SUCCESS;
+    }
+    if (hash == 0x168503f0 && table && size == 140) {   /* unknown early ext (35 funcs) */
+        void **t = (void **)table;
+        for (uint32_t i = 0; i < size / sizeof(void *); i++) t[i] = (void *)sa_ext_stub;
+        LOGI("s3eExtGetHash: 0x168503f0 stubbed (35 funcs)");
+        return S3E_RESULT_SUCCESS;
+    }
+    if (hash == 0x1ad151ed && table && size == 24) {    /* billing/analytics? (6 funcs) */
+        void **t = (void **)table;
+        for (uint32_t i = 0; i < size / sizeof(void *); i++) t[i] = (void *)sa_ext_stub;
+        LOGI("s3eExtGetHash: 0x1ad151ed stubbed (6 funcs)");
         return S3E_RESULT_SUCCESS;
     }
     LOGI("s3eExtGetHash(%#x, %u bytes) -> unavailable", (unsigned)hash, (unsigned)size);

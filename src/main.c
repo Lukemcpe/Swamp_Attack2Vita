@@ -12,6 +12,7 @@
 
 
 #include "platform/platform.h"
+extern void sf_mem_check_all_guards(void);
 #include "s3e/s3e_internal.h"
 
 #include <kubridge.h>
@@ -98,6 +99,7 @@ static void exception_handler(KuKernelExceptionContext *ctx)
     uint32_t pc = ctx->pc, lr = ctx->lr;
     uint32_t type = ctx->exceptionType;
     int in_game = pc >= sf_game.base && pc < sf_game.base + sf_game.text_size;
+    LOGE("exception_handler=%p (use: pc - exception_handler + nm(exception_handler))", (void *)exception_handler);
     LOGE("EXCEPTION type=%u pc=%#08x%s lr=%#08x sp=%#08x far=%#08x",
          (unsigned)type, (unsigned)pc, in_game ? " (game)" : "",
          (unsigned)lr, (unsigned)ctx->sp, (unsigned)ctx->FAR);
@@ -115,6 +117,7 @@ static void exception_handler(KuKernelExceptionContext *ctx)
             LOGE("  sp+%02x: %08x %08x %08x %08x", i * 4, (unsigned)sp[i],
                  (unsigned)sp[i + 1], (unsigned)sp[i + 2], (unsigned)sp[i + 3]);
     }
+    sf_mem_check_all_guards();
     sf_log_flush();
     if (type < 3 && s_prev_handler[type])
         s_prev_handler[type](ctx);
@@ -149,7 +152,7 @@ static int sc_try_unpack_s3e(const char *dst_path, char *err_buf, size_t err_sz)
     lzma_ret ret = LZMA_OK;
     int ok = 0;
 
-    snprintf(src_path, sizeof(src_path), "%s/SupercowAndroidPaid.s3e", sf_data_dir);
+    snprintf(src_path, sizeof(src_path), "%s/SwampAttack.s3e", sf_data_dir);
     fi = fopen(src_path, "rb");
     if (!fi) {
         snprintf(err_buf, err_sz, "Missing %s", src_path);
@@ -255,7 +258,7 @@ int main(void)
     if (!file_exists(s3e_path)) {
         char uerr[256] = "unknown error";
         if (!sc_try_unpack_s3e(s3e_path, uerr, sizeof(uerr)))
-            fatal("Failed to unpack SupercowAndroidPaid.s3e.\n\n%s\n\n"
+            fatal("Failed to unpack SwampAttack.s3e.\n\n%s\n\n"
                   "Copy game assets to %s/.", uerr, sf_data_dir);
     }
 

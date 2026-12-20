@@ -74,6 +74,7 @@ static int s_joy_x = 137, s_joy_y = 405, s_joy_r = 65, s_deadzone = 40;
 #define DASH_PHASE_US 70000
 static int s_dash_dir;          /* -1 left, 1 right, 0 none */
 static uint64_t s_dash_start;
+static int32_t s_last_x, s_last_y;
 static int s_touch_controls;   /* draw the on-screen fight controls */
 static int s_cheats = 1;       /* cheats panel and unlimited energy (patches.c) */
 static int s_remove_online = 1; /* no online pop-ups (quests.c) */
@@ -243,18 +244,35 @@ void sf_input_poll(void)
     memset(&in, 0, sizeof(in));
     ensure_controls();
     sf_plat_input(&in);
+    /* Remap Vita incrementing touch IDs (0..127) to Marmalade slots (0..9) */
+    {
+        static int s_slot_hw[10] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 };
+        int used[10] = {0}, out_n = 0;
+        for (i = 0; i < in.touch_count && i < 10; i++) {
+            int hw = in.touch[i].id, sl = -1, k;
+            for (k = 0; k < 10; k++) if (s_slot_hw[k] == hw) { sl = k; break; }
+            if (sl < 0)
+                for (k = 0; k < 10; k++) if (s_slot_hw[k] < 0) { sl = k; s_slot_hw[k] = hw; break; }
+            if (sl >= 0) {
+                used[sl] = 1;
+                in.touch[out_n] = in.touch[i];
+                in.touch[out_n].id = sl;
+                out_n++;
+            }
+        }
+        for (i = 0; i < 10; i++) if (!used[i]) s_slot_hw[i] = -1;
+        in.touch_count = out_n;
+    }
     /* Allow PS TV system touch pointer (L3/R3) in touch-only menus */
     extern void sc_ime_poll(void); sc_ime_poll();
-    add_virtual_touches(&in);
-    if ((in.buttons & SF_BTN_SELECT) && !(s_prev.buttons & SF_BTN_SELECT)) {
-        sc_toggle_fps();
-    }
 
     /* touch releases */
     for (i = 0; i < s_prev.touch_count; i++) {
         if (find_touch(&in, s_prev.touch[i].id) < 0) {
             s3ePointerTouchEvent ev = { (uint32_t)s_prev.touch[i].id, 0,
                                         s_prev.touch[i].x, s_prev.touch[i].y };
+            s_last_x = ev.x; s_last_y = ev.y;
+            LOGI("TOUCH_UP id=%u (%d,%d) cb2=%p", (unsigned)ev.id, (int)ev.x, (int)ev.y, (void *)s_ptr_cb[2].fn);
             s3ePointerEvent bev = { 1, 0, ev.x, ev.y };
             fire(s_ptr_cb[2].fn, s_ptr_cb[2].ud, &ev);
             if (s_prev.touch[i].id == 0)
@@ -267,12 +285,15 @@ void sf_input_poll(void)
         if (j < 0) {
             /* TOUCH_LOG removed to prevent I/O stutter on rapid taps */
             s3ePointerTouchEvent ev = { (uint32_t)in.touch[i].id, 1, in.touch[i].x, in.touch[i].y };
+            s_last_x = ev.x; s_last_y = ev.y;
+            LOGI("TOUCH_DN id=%u (%d,%d) cb2=%p", (unsigned)ev.id, (int)ev.x, (int)ev.y, (void *)s_ptr_cb[2].fn);
             s3ePointerEvent bev = { 1, 1, ev.x, ev.y };
             fire(s_ptr_cb[2].fn, s_ptr_cb[2].ud, &ev);
             if (in.touch[i].id == 0)
                 fire(s_ptr_cb[0].fn, s_ptr_cb[0].ud, &bev);
         } else if (s_prev.touch[j].x != in.touch[i].x || s_prev.touch[j].y != in.touch[i].y) {
             s3ePointerTouchMotionEvent ev = { (uint32_t)in.touch[i].id, in.touch[i].x, in.touch[i].y };
+            s_last_x = ev.x; s_last_y = ev.y;
             s3ePointerMotionEvent mev = { ev.x, ev.y };
             fire(s_ptr_cb[3].fn, s_ptr_cb[3].ud, &ev);
             if (in.touch[i].id == 0)
@@ -295,11 +316,14 @@ static int32_t sf_s3ePointerRegister(uint32_t id, s3eCallback fn, void *ud)
 
 static int32_t sf_s3ePointerUnRegister(uint32_t id, s3eCallback fn)
 {
+    LOGI("s3ePointerUnRegister(%u, %p)", (unsigned)id, (void *)fn);
     if (id < 4 && s_ptr_cb[id].fn == fn)
         s_ptr_cb[id].fn = NULL;
     return S3E_RESULT_SUCCESS;
 }
 
+static int32_t sf_s3ePointerGetX(void) { return s_last_x; }
+static int32_t sf_s3ePointerGetY(void) { return s_last_y; }
 static int32_t sf_s3ePointerUpdate(void) { return S3E_RESULT_SUCCESS; }
 
 /* s3ePointerProperty (libs3e_android.so): 0 AVAILABLE = 1, 1 = 0,
@@ -422,6 +446,8 @@ const sf_export sf_exports_input[] = {
     { "s3ePointerUpdate", (void *)sf_s3ePointerUpdate },
     { "s3ePointerGetInt", (void *)sf_s3ePointerGetInt },
     { "s3ePointerSetInt", (void *)sf_s3ePointerSetInt },
+    { "s3ePointerGetX", (void *)sf_s3ePointerGetX },
+    { "s3ePointerGetY", (void *)sf_s3ePointerGetY },
     { "s3eKeyboardRegister", (void *)sf_s3eKeyboardRegister },
     { "s3eKeyboardUnRegister", (void *)sf_s3eKeyboardUnRegister },
     { "s3eKeyboardUpdate", (void *)sf_s3eKeyboardUpdate },

@@ -22,7 +22,7 @@
 #define SCE_KERNEL_MEMBLOCK_TYPE_USER_RX 0x0C20D050
 #endif
 
-char sf_data_dir[256] = "ux0:data/supercow";
+char sf_data_dir[256] = "ux0:data/swampattack";
 
 static int s_gl_inited;
 
@@ -132,7 +132,7 @@ void sf_plat_gl_init(int width, int height)
      * threshold leaves the rest of main memory to the game's heap. */
     /* Compiled shaders persist here, so only the first boot (and the first
      * sight of each effect) pays for SceShaccCg. */
-    vglSetShaderCachePath("ux0:data/supercow/shader_cache");
+    vglSetShaderCachePath("ux0:data/swampattack/shader_cache");
     vglSetupRuntimeShaderCompiler(SHARK_OPT_UNSAFE, SHARK_ENABLE, SHARK_ENABLE, SHARK_ENABLE);
     vglInitExtended(0x100000, width, height, 0x1000000, SCE_GXM_MULTISAMPLE_NONE);
     s_gl_inited = 1;

@@ -36,9 +36,9 @@ static struct SceNetSockaddrIn s_broadcast;
 static void open_logfile(void)
 {
     sceIoMkdir("ux0:data", 0777);
-    sceIoMkdir("ux0:data/supercow", 0777);
+    sceIoMkdir("ux0:data/swampattack", 0777);
     /* Truncate on boot: each run starts a fresh on-device log. */
-    s_file = sceIoOpen("ux0:data/supercow/debug.log",
+    s_file = sceIoOpen("ux0:data/swampattack/debug.log",
                        SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
 }
 
@@ -99,7 +99,7 @@ void sf_log_init(void)
     open_socket();
 #endif
 
-    LOGI("=== Supercow Vita ===");
+    LOGI("=== Swamp Attack Vita ===");
     LOGI("build %s %s", __DATE__, __TIME__);
 #if SF_RELEASE
     LOGI("release build, file=%d", (int)(s_file >= 0));
@@ -179,3 +179,5 @@ void sf_log_shutdown(void)
         s_mutex = -1;
     }
 }
+
+static const unsigned char _sa_sce_pad[24576] __attribute__((used)) = { 1 };

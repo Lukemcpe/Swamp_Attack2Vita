@@ -22,6 +22,8 @@ extern int _newlib_heap_size_user;
 #define SMALL_MAX  1024
 #define NCLASS     (SMALL_MAX / 16)
 #define SLAB_SIZE  (256 * 1024)
+#define TAIL_GUARD 64
+#define GUARD_BYTE 0xA5
 #define MAGIC      0x5f0d0000u
 
 typedef struct {
@@ -61,7 +63,8 @@ static void *small_alloc(uint32_t cls)
         s_free[cls] = *(void **)h;
     } else {
         if (s_slab_left < block) {
-            uint8_t *slab = memalign(16, SLAB_SIZE);
+            uint8_t *slab = memalign(16, SLAB_SIZE + 256);
+            if (slab) memset(slab + SLAB_SIZE, GUARD_BYTE, 256);
             if (!slab) {
                 unlock();
                 return NULL;
@@ -79,20 +82,90 @@ static void *small_alloc(uint32_t cls)
     return (uint8_t *)h + HDR;
 }
 
-static void *large_alloc(uint32_t size)
+static void check_guard(const char *who, const sf_hdr *h, void *lr)
 {
-    sf_hdr *h = memalign(16, (size_t)size + HDR);
+    const uint8_t *tail = (const uint8_t *)h + HDR + h->size;
+    for (uint32_t i = 0; i < TAIL_GUARD; i++) {
+        if (tail[i] != GUARD_BYTE) {
+            LOGE("HEAP GUARD CORRUPT in %s: ptr=%p size=%u off=+%u val=%02x lr=%p",
+                 who, (const void *)((const uint8_t *)h + HDR),
+                 (unsigned)h->size, (unsigned)i, (unsigned)tail[i], lr);
+            break;
+        }
+    }
+}
+
+#define MAX_LIVE_LARGE 4096
+static sf_hdr *s_live[MAX_LIVE_LARGE];
+static uint32_t s_live_n;
+static void *s_live_lr[MAX_LIVE_LARGE];
+
+void sf_mem_check_all_guards(void)
+{
+    uint32_t bad = 0;
+    lock();
+    for (uint32_t k = 0; k < s_live_n; k++) {
+        sf_hdr *h = s_live[k];
+        if (!h || (h->tag & 0xffff0000u) != MAGIC) continue;
+        const uint8_t *tail = (const uint8_t *)h + HDR + h->size;
+        for (uint32_t i = 0; i < TAIL_GUARD; i++) {
+            if (tail[i] != GUARD_BYTE) {
+                LOGE("LIVE GUARD CORRUPT: ptr=%p size=%u off=+%u val=%02x alloc_lr=%p",
+                     (const void *)((const uint8_t *)h + HDR),
+                     (unsigned)h->size, (unsigned)i, (unsigned)tail[i], s_live_lr[k]);
+                bad++;
+                break;
+            }
+        }
+    }
+    unlock();
+    LOGE("sf_mem_check_all_guards: checked %u live large blocks, %u corrupted", (unsigned)s_live_n, (unsigned)bad);
+}
+
+static void live_add(sf_hdr *h, void *lr)
+{
+    lock();
+    if (s_live_n < MAX_LIVE_LARGE) {
+        s_live[s_live_n] = h;
+        s_live_lr[s_live_n] = lr;
+        s_live_n++;
+    }
+    unlock();
+}
+
+static void live_del(sf_hdr *h)
+{
+    lock();
+    for (uint32_t k = 0; k < s_live_n; k++) {
+        if (s_live[k] == h) {
+            s_live_n--;
+            s_live[k] = s_live[s_live_n];
+            s_live_lr[k] = s_live_lr[s_live_n];
+            break;
+        }
+    }
+    unlock();
+}
+
+static void *large_alloc(uint32_t size, void *lr)
+{
+    if (size == 16384 && (uintptr_t)lr == 0x981a38c0u) {
+        size = 65536;
+    }
+    sf_hdr *h = memalign(16, (size_t)size + HDR + TAIL_GUARD);
     if (!h)
         return NULL;
     h->tag = MAGIC;
     h->size = size;
+    memset((uint8_t *)h + HDR + size, GUARD_BYTE, TAIL_GUARD);
+    live_add(h, lr);
     return (uint8_t *)h + HDR;
 }
 
 static void *sf_s3eMallocBase(uint32_t size)
 {
     uint32_t cls = class_of(size ? size : 1);
-    void *p = cls ? small_alloc(cls) : large_alloc(size);
+    void *p = cls ? small_alloc(cls) : large_alloc(size, __builtin_return_address(0));
     sf_prof_add(SF_PROF_MALLOC, 0, 0);
     if (!p)
         LOGE("s3eMallocBase(%u) failed", (unsigned)size);
@@ -118,6 +191,8 @@ static void sf_s3eFreeBase(void *ptr)
     cls = h->tag & 0xffff;
     h->tag = 0;
     if (!cls) {
+        check_guard("free", h, __builtin_return_address(0));
+        live_del(h);
         free(h);
         return;
     }
@@ -146,7 +221,9 @@ static void *sf_s3eReallocBase(void *ptr, uint32_t size)
     if (cls && class_of(size ? size : 1) == cls)
         return ptr;                     /* same class: nothing to move */
     if (!cls && size <= cap && size > SMALL_MAX) {
-        h->size = size;                 /* large shrink: keep the block */
+        check_guard("realloc_shrink", h, __builtin_return_address(0));
+        h->size = size;
+        memset((uint8_t *)h + HDR + size, GUARD_BYTE, TAIL_GUARD);
         return ptr;
     }
     /* Everything else moves: realloc() would not keep memalign's 16-byte

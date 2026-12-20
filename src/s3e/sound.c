@@ -187,6 +187,8 @@ static void mix(int16_t *out, int frames)
             if (s_ch[i].playing && !s_ch[i].paused)
                 channel_mix(&s_ch[i], acc, n);
         music_mix(acc, n);
+        extern void sf_oal_mix(int32_t *acc, int frames);
+        sf_oal_mix(acc, n);
         pthread_mutex_unlock(&s_lock);
         for (i = 0; i < n * 2; i++) {
             int32_t v = acc[i];
@@ -294,6 +296,20 @@ static int32_t sf_s3eSoundSetInt(uint32_t prop, int32_t v)
     pthread_mutex_unlock(&s_lock);
     LOGI("s3eSoundSetInt(%u, %d)", (unsigned)prop, (int)v);
     return S3E_RESULT_SUCCESS;
+}
+
+static int32_t sf_s3eSoundGetInt(uint32_t prop)
+{
+    int32_t v = 0;
+    switch (prop) {
+    case SND_VOLUME:       v = s_master; break;
+    case SND_OUTPUT_FREQ:  v = OUT_RATE; break;
+    case SND_DEFAULT_FREQ: v = s_default_freq; break;
+    case 3:                v = NCHAN; break;
+    default:               v = 0; break;
+    }
+    static int c; if (c++ < 10) LOGI("s3eSoundGetInt(%u) -> %d", (unsigned)prop, (int)v);
+    return v;
 }
 
 static int32_t sf_s3eSoundGetError(void) { return 0; }
@@ -407,6 +423,7 @@ const sf_export sf_exports_sound[] = {
     { "s3eSoundChannelStop", (void *)sf_s3eSoundChannelStop },
     { "s3eSoundChannelSetInt", (void *)sf_s3eSoundChannelSetInt },
     { "s3eSoundSetInt", (void *)sf_s3eSoundSetInt },
+    { "s3eSoundGetInt", (void *)sf_s3eSoundGetInt },
     { "s3eSoundGetError", (void *)sf_s3eSoundGetError },
     { "s3eSoundStopAllChannels", (void *)sf_s3eSoundStopAllChannels },
     { "s3eSoundPauseAllChannels", (void *)sf_s3eSoundPauseAllChannels },
@@ -425,3 +442,415 @@ const sf_export sf_exports_sound[] = {
     { "s3eVideoUnRegister", (void *)sf_s3eVideoUnRegister },
     { NULL, NULL }
 };
+
+/* ==== Minimal OpenAL (openalext) mixer on the shared sceAudioOut thread ==== */
+#define OAL_MAX_BUFS 512
+#define OAL_MAX_SRCS 48
+#define OAL_MAX_Q    32
+
+#define OAL_FMT_MONO8    0x1100
+#define OAL_FMT_MONO16   0x1101
+#define OAL_FMT_STEREO8  0x1102
+#define OAL_FMT_STEREO16 0x1103
+
+#define OAL_PITCH             0x1003
+#define OAL_LOOPING           0x1007
+#define OAL_BUFFER            0x1009
+#define OAL_GAIN              0x100A
+#define OAL_SOURCE_STATE      0x1010
+#define OAL_INITIAL           0x1011
+#define OAL_PLAYING           0x1012
+#define OAL_PAUSED            0x1013
+#define OAL_STOPPED           0x1014
+#define OAL_BUFFERS_QUEUED    0x1015
+#define OAL_BUFFERS_PROCESSED 0x1016
+
+#define OAL_FAKE_DEV ((void *)0x0A100001u)
+#define OAL_FAKE_CTX ((void *)0x0A100002u)
+
+typedef struct {
+    uint8_t used;
+    uint8_t channels;
+    uint8_t bits;
+    uint32_t freq;
+    uint32_t frames;
+    int16_t *pcm;
+} oal_buf;
+
+typedef struct {
+    uint8_t used;
+    uint8_t looping;
+    uint8_t single_buf;
+    int32_t state;
+    float gain;
+    float pitch;
+    uint64_t pos;
+    uint32_t q[OAL_MAX_Q];
+    int q_head, q_count, q_proc;
+} oal_src;
+
+static oal_buf s_oal_bufs[OAL_MAX_BUFS];
+static oal_src s_oal_srcs[OAL_MAX_SRCS];
+static float s_oal_lgain = 1.0f;
+static volatile int s_oal_suspended = 0;
+
+void sf_oal_mix(int32_t *acc, int frames)
+{
+    int i, f;
+    if (s_oal_suspended || s_oal_lgain <= 0.0f) return;
+    for (i = 0; i < OAL_MAX_SRCS; i++) {
+        oal_src *s = &s_oal_srcs[i];
+        if (!s->used || s->state != OAL_PLAYING) continue;
+        float g = s->gain * s_oal_lgain;
+        if (g > 2.0f) g = 2.0f;
+        int32_t gv = (int32_t)(g * 256.0f);
+        if (gv <= 0) {
+            /* Advance time even when muted so game state / queues keep progressing */
+        }
+        for (f = 0; f < frames; f++) {
+            if (s->q_proc >= s->q_count) {
+                s->state = OAL_STOPPED;
+                break;
+            }
+            uint32_t bid = s->q[(s->q_head + s->q_proc) % OAL_MAX_Q];
+            if (bid == 0 || bid >= OAL_MAX_BUFS || !s_oal_bufs[bid].used || !s_oal_bufs[bid].pcm || s_oal_bufs[bid].frames == 0) {
+                s->q_proc++;
+                s->pos = 0;
+                continue;
+            }
+            oal_buf *b = &s_oal_bufs[bid];
+            uint32_t idx = (uint32_t)(s->pos >> 32);
+            if (idx >= b->frames) {
+                if (s->looping && (s->single_buf || s->q_count == 1)) {
+                    s->pos -= (uint64_t)b->frames << 32;
+                    idx = (uint32_t)(s->pos >> 32);
+                    if (idx >= b->frames) idx = 0;
+                } else {
+                    s->q_proc++;
+                    s->pos = 0;
+                    if (s->q_proc >= s->q_count) {
+                        s->state = OAL_STOPPED;
+                        break;
+                    }
+                    f--;
+                    continue;
+                }
+            }
+            if (gv > 0) {
+                int32_t l, r;
+                if (b->channels == 2) {
+                    l = b->pcm[idx * 2];
+                    r = b->pcm[idx * 2 + 1];
+                } else {
+                    l = r = b->pcm[idx];
+                }
+                acc[f * 2]     += (l * gv) >> 8;
+                acc[f * 2 + 1] += (r * gv) >> 8;
+            }
+            float p = s->pitch > 0.05f ? s->pitch : 1.0f;
+            s->pos += (uint64_t)((double)b->freq * (double)p / (double)OUT_RATE * 4294967296.0);
+        }
+    }
+}
+
+static int SOFTFP oal_get_error(void) { return 0; }
+static int SOFTFP oal_noop(void) { return 0; }
+
+static void SOFTFP oal_src_queue(uint32_t sid, int32_t n, const uint32_t *bufs)
+{
+    int i;
+    if (sid == 0 || sid >= OAL_MAX_SRCS || !bufs || n <= 0) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        s->single_buf = 0;
+        for (i = 0; i < n && s->q_count < OAL_MAX_Q; i++) {
+            s->q[(s->q_head + s->q_count) % OAL_MAX_Q] = bufs[i];
+            s->q_count++;
+        }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_src_unqueue(uint32_t sid, int32_t n, uint32_t *bufs)
+{
+    int i;
+    if (sid == 0 || sid >= OAL_MAX_SRCS || !bufs || n <= 0) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        for (i = 0; i < n && s->q_proc > 0; i++) {
+            bufs[i] = s->q[s->q_head];
+            s->q_head = (s->q_head + 1) % OAL_MAX_Q;
+            s->q_count--;
+            s->q_proc--;
+        }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_get_sourcei(uint32_t sid, uint32_t prop, int32_t *val)
+{
+    if (!val) return;
+    *val = 0;
+    if (sid == 0 || sid >= OAL_MAX_SRCS) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        switch (prop) {
+        case OAL_SOURCE_STATE:      *val = s->state; break;
+        case OAL_BUFFERS_QUEUED:    *val = s->q_count; break;
+        case OAL_BUFFERS_PROCESSED: *val = s->q_proc; break;
+        case OAL_LOOPING:           *val = s->looping; break;
+        case OAL_BUFFER:            *val = (s->q_count > 0) ? (int32_t)s->q[s->q_head] : 0; break;
+        default: break;
+        }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_get_sourcef(uint32_t sid, uint32_t prop, float *val)
+{
+    if (!val) return;
+    *val = 0.0f;
+    if (sid == 0 || sid >= OAL_MAX_SRCS) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        if (prop == OAL_GAIN) *val = s->gain;
+        else if (prop == OAL_PITCH) *val = s->pitch;
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_sourcef(uint32_t sid, uint32_t prop, float val)
+{
+    if (sid == 0 || sid >= OAL_MAX_SRCS) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        if (prop == OAL_GAIN) s->gain = val < 0.0f ? 0.0f : val;
+        else if (prop == OAL_PITCH) s->pitch = val > 0.05f ? val : 1.0f;
+        { static int c; if (c++ < 5) LOGI("oal_sourcef(sid=%u, %#x, %.2f)", (unsigned)sid, (unsigned)prop, val); }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_sourcei(uint32_t sid, uint32_t prop, int32_t val)
+{
+    if (sid == 0 || sid >= OAL_MAX_SRCS) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        if (prop == OAL_LOOPING) s->looping = val != 0;
+        else if (prop == OAL_BUFFER) {
+            s->single_buf = 1;
+            s->q_head = 0;
+            s->q_proc = 0;
+            s->pos = 0;
+            if (val > 0 && val < OAL_MAX_BUFS) {
+                s->q[0] = (uint32_t)val;
+                s->q_count = 1;
+            } else {
+                s->q_count = 0;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_source_play(uint32_t sid)
+{
+    { static int c; if (c++ < 8) LOGI("oal_play_enter(sid=%u)", (unsigned)sid); }
+    ensure_started();
+    if (sid == 0 || sid >= OAL_MAX_SRCS) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        if (s->state == OAL_STOPPED) { s->pos = 0; s->q_proc = 0; }
+        s->state = OAL_PLAYING;
+        { static int c; if (c++ < 8) LOGI("oal_play(sid=%u, q=%d, g=%.2f, lg=%.2f)", (unsigned)sid, s->q_count, s->gain, s_oal_lgain); }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_source_stop(uint32_t sid)
+{
+    if (sid == 0 || sid >= OAL_MAX_SRCS) return;
+    pthread_mutex_lock(&s_lock);
+    oal_src *s = &s_oal_srcs[sid];
+    if (s->used) {
+        s->state = OAL_STOPPED;
+        s->pos = 0;
+        s->q_proc = s->q_count;
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_source_pause(uint32_t sid)
+{
+    if (sid == 0 || sid >= OAL_MAX_SRCS) return;
+    pthread_mutex_lock(&s_lock);
+    if (s_oal_srcs[sid].used && s_oal_srcs[sid].state == OAL_PLAYING)
+        s_oal_srcs[sid].state = OAL_PAUSED;
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_gen_sources(int32_t n, uint32_t *srcs)
+{
+    { static int c; if (c++ < 5) LOGI("oal_gen_src(n=%d)", (int)n); }
+    int i, j;
+    if (!srcs || n <= 0) return;
+    pthread_mutex_lock(&s_lock);
+    for (i = 0; i < n; i++) {
+        srcs[i] = 0;
+        for (j = 1; j < OAL_MAX_SRCS; j++) {
+            if (!s_oal_srcs[j].used) {
+                memset(&s_oal_srcs[j], 0, sizeof(oal_src));
+                s_oal_srcs[j].used = 1;
+                s_oal_srcs[j].state = OAL_INITIAL;
+                s_oal_srcs[j].gain = 1.0f;
+                s_oal_srcs[j].pitch = 1.0f;
+                srcs[i] = (uint32_t)j;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_del_sources(int32_t n, const uint32_t *srcs)
+{
+    int i;
+    if (!srcs || n <= 0) return;
+    pthread_mutex_lock(&s_lock);
+    for (i = 0; i < n; i++) {
+        uint32_t id = srcs[i];
+        if (id > 0 && id < OAL_MAX_SRCS)
+            memset(&s_oal_srcs[id], 0, sizeof(oal_src));
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_gen_buffers(int32_t n, uint32_t *bufs)
+{
+    int i, j;
+    if (!bufs || n <= 0) return;
+    pthread_mutex_lock(&s_lock);
+    for (i = 0; i < n; i++) {
+        bufs[i] = 0;
+        for (j = 1; j < OAL_MAX_BUFS; j++) {
+            if (!s_oal_bufs[j].used) {
+                memset(&s_oal_bufs[j], 0, sizeof(oal_buf));
+                s_oal_bufs[j].used = 1;
+                bufs[i] = (uint32_t)j;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_del_buffers(int32_t n, const uint32_t *bufs)
+{
+    int i;
+    if (!bufs || n <= 0) return;
+    pthread_mutex_lock(&s_lock);
+    for (i = 0; i < n; i++) {
+        uint32_t id = bufs[i];
+        if (id > 0 && id < OAL_MAX_BUFS) {
+            free(s_oal_bufs[id].pcm);
+            memset(&s_oal_bufs[id], 0, sizeof(oal_buf));
+        }
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void SOFTFP oal_buffer_data(uint32_t bid, uint32_t fmt, const void *data, int32_t size, int32_t freq)
+{
+    uint32_t ch = 1, bits = 16, frames = 0, i;
+    int16_t *pcm = NULL;
+    if (bid == 0 || bid >= OAL_MAX_BUFS || !data || size <= 0 || freq <= 0) return;
+    switch (fmt) {
+    case OAL_FMT_MONO8:    ch = 1; bits = 8;  frames = (uint32_t)size; break;
+    case OAL_FMT_MONO16:   ch = 1; bits = 16; frames = (uint32_t)size / 2; break;
+    case OAL_FMT_STEREO8:  ch = 2; bits = 8;  frames = (uint32_t)size / 2; break;
+    case OAL_FMT_STEREO16: ch = 2; bits = 16; frames = (uint32_t)size / 4; break;
+    default: return;
+    }
+    if (frames == 0) return;
+    { static int c; if (c++ < 8) LOGI("oal_buf(bid=%u, fmt=%#x, size=%d, freq=%d)", (unsigned)bid, (unsigned)fmt, (int)size, (int)freq); }
+    pcm = (int16_t *)malloc((size_t)frames * ch * sizeof(int16_t));
+    if (!pcm) return;
+    if (bits == 16) {
+        memcpy(pcm, data, (size_t)frames * ch * 2);
+    } else {
+        const uint8_t *src = (const uint8_t *)data;
+        for (i = 0; i < frames * ch; i++)
+            pcm[i] = (int16_t)(((int32_t)src[i] - 128) << 8);
+    }
+    pthread_mutex_lock(&s_lock);
+    if (s_oal_bufs[bid].used) {
+        free(s_oal_bufs[bid].pcm);
+        s_oal_bufs[bid].channels = (uint8_t)ch;
+        s_oal_bufs[bid].bits = 16;
+        s_oal_bufs[bid].freq = (uint32_t)freq;
+        s_oal_bufs[bid].frames = frames;
+        s_oal_bufs[bid].pcm = pcm;
+        pcm = NULL;
+    }
+    pthread_mutex_unlock(&s_lock);
+    if (pcm) free(pcm);
+}
+
+static void SOFTFP oal_listenerf(uint32_t prop, float val)
+{
+    if (prop == OAL_GAIN) s_oal_lgain = val < 0.0f ? 0.0f : (val > 2.0f ? 2.0f : val);
+    { static int c; if (c++ < 5) LOGI("oal_listenerf(%#x, %.2f)", (unsigned)prop, val); }
+}
+
+static void *SOFTFP alc_open_device(const char *name) { (void)name; ensure_started(); return OAL_FAKE_DEV; }
+static int SOFTFP alc_close_device(void *dev) { (void)dev; return 1; }
+static void *SOFTFP alc_create_ctx(void *dev, const int *attr) { (void)dev; (void)attr; return OAL_FAKE_CTX; }
+static int SOFTFP alc_make_ctx_cur(void *ctx) { (void)ctx; return 1; }
+static void *SOFTFP alc_get_cur_ctx(void) { return OAL_FAKE_CTX; }
+static void *SOFTFP alc_get_ctx_dev(void *ctx) { (void)ctx; return OAL_FAKE_DEV; }
+static void SOFTFP alc_suspend(void) { s_oal_suspended = 1; }
+static void SOFTFP alc_resume(void) { s_oal_suspended = 0; }
+
+static void *const s_oal_table[32] = {
+    [0]  = (void *)oal_get_error,         /* alGetError */
+    [1]  = (void *)oal_src_queue,         /* alSourceQueueBuffers */
+    [2]  = (void *)oal_src_unqueue,       /* alSourceUnqueueBuffers */
+    [3]  = (void *)oal_get_sourcei,       /* alGetSourcei */
+    [4]  = (void *)oal_get_sourcef,       /* alGetSourcef */
+    [5]  = (void *)oal_sourcef,           /* alSourcef */
+    [6]  = (void *)oal_sourcei,           /* alSourcei */
+    [7]  = (void *)oal_noop,              /* alSource3f */
+    [8]  = (void *)oal_source_play,       /* alSourcePlay */
+    [9]  = (void *)oal_source_stop,       /* alSourceStop */
+    [10] = (void *)oal_source_pause,      /* alSourcePause */
+    [11] = (void *)oal_gen_sources,       /* alGenSources */
+    [12] = (void *)oal_del_sources,       /* alDeleteSources */
+    [13] = (void *)oal_gen_buffers,       /* alGenBuffers */
+    [14] = (void *)oal_del_buffers,       /* alDeleteBuffers */
+    [15] = (void *)oal_buffer_data,       /* alBufferData */
+    [16] = (void *)oal_listenerf,         /* alListenerf */
+    [17] = (void *)oal_noop,              /* alListener3f */
+    [18] = (void *)oal_noop,              /* alListenerfv */
+    [19] = (void *)oal_noop,              /* alDistanceModel */
+    [20] = (void *)oal_noop,              /* 0x5ca4 */
+    [21] = (void *)oal_noop,              /* 0x5ca8 */
+    [22] = (void *)alc_resume,            /* alcResume */
+    [23] = (void *)alc_suspend,           /* alcSuspend */
+    [24] = (void *)alc_open_device,       /* alcOpenDevice */
+    [25] = (void *)alc_close_device,      /* alcCloseDevice */
+    [26] = (void *)alc_create_ctx,        /* alcCreateContext */
+    [27] = (void *)alc_make_ctx_cur,      /* alcMakeContextCurrent */
+    [28] = (void *)alc_get_ctx_dev,       /* alcGetContextsDevice */
+    [29] = (void *)oal_noop,              /* 0x5cb4 */
+    [30] = (void *)oal_noop,              /* alcDestroyContext */
+    [31] = (void *)alc_get_cur_ctx,       /* alcGetCurrentContext */
+};
+
+void *const *sf_oal_get_table(void) { return s_oal_table; }
