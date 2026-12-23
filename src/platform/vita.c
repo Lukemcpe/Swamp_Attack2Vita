@@ -135,6 +135,7 @@ void sf_plat_gl_init(int width, int height)
     vglSetShaderCachePath("ux0:data/swampattack/shader_cache");
     vglSetupRuntimeShaderCompiler(SHARK_OPT_UNSAFE, SHARK_ENABLE, SHARK_ENABLE, SHARK_ENABLE);
     vglInitExtended(0x100000, width, height, 0x1000000, SCE_GXM_MULTISAMPLE_NONE);
+    vglApplyProfile(VGL_PROFILE_CACHED);
     s_gl_inited = 1;
 }
 

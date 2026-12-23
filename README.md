@@ -7,7 +7,7 @@ Unofficial PS Vita wrapper/port of **Swamp Attack** (v3.0.1, Android / Marmalade
 ## Features
 
 - Runs **Swamp Attack v3.0.1** natively on PS Vita (`TITLE_ID: SWMP00001`) via Marmalade XE3U loader.
-- OpenGL ES 2.0 rendering powered by **vitaGL** (`960×544`).
+- OpenGL ES 2.0 rendering powered by **FluxGL** (`960×544`, `VGL_PROFILE_CACHED`).
 - **Touchscreen-only** controls with hardware report-ID remapping for reliable multi-tap handling.
 - Working **sound and music** via a built-in `openalext` mixer routed through `sceAudioOut` (44.1 kHz stereo), including working in-game volume controls.
 - Custom LiveArea icon, background, and startup image.

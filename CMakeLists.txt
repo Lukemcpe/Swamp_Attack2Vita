@@ -48,6 +48,14 @@ endif()
 
 include_directories(src)
 
+set(FLUXGL_DIR "${CMAKE_SOURCE_DIR}/../FluxGL" CACHE PATH "Path to FluxGL source/build directory")
+if(NOT EXISTS "${FLUXGL_DIR}/libvitaGL.a" OR NOT EXISTS "${FLUXGL_DIR}/source/vitaGL.h")
+  message(FATAL_ERROR "FluxGL not found at ${FLUXGL_DIR}. Clone and build https://github.com/rivalzigzack/FluxGL there (or pass -DFLUXGL_DIR=...).")
+endif()
+include_directories(BEFORE "${FLUXGL_DIR}/source")
+add_library(fluxgl STATIC IMPORTED)
+set_target_properties(fluxgl PROPERTIES IMPORTED_LOCATION "${FLUXGL_DIR}/libvitaGL.a")
+
 enable_language(ASM)
 
 file(GLOB_RECURSE SF_SOURCES
@@ -70,7 +78,7 @@ set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 target_link_options(${PROJECT_NAME} PRIVATE -Wl,-z,max-page-size=0x10000)
 
 target_link_libraries(${PROJECT_NAME}
-  vitaGL
+  fluxgl
   vitashark
   SceShaccCgExt
   mathneon

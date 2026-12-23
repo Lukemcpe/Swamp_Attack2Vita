@@ -180,4 +180,4 @@ void sf_log_shutdown(void)
     }
 }
 
-static const unsigned char _sa_sce_pad[24576] __attribute__((used)) = { 1 };
+static const unsigned char _sa_sce_pad[49152] __attribute__((used)) = { 1 };

@@ -698,8 +698,8 @@ static unsigned sf_eglQueryContext(EGLDisplay d, EGLContext c, EGLint attr, EGLi
 static const char *sf_eglQueryString(EGLDisplay d, EGLint name)
 {
     switch (name) {
-    case EGL_VENDOR:      return "vitaGL";
-    case EGL_VERSION:     return "1.4 vitaGL";
+    case EGL_VENDOR:      return "FluxGL";
+    case EGL_VERSION:     return "1.4 FluxGL";
     case EGL_CLIENT_APIS: return "OpenGL_ES";
     default:              return "";
     }
