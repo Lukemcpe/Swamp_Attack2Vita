@@ -77,8 +77,8 @@ static void *small_alloc(uint32_t cls)
         s_slab_left -= block;
     }
     s_small_used += cls * 16;
-    unlock();
     h->tag = MAGIC | cls;
+    unlock();
     return (uint8_t *)h + HDR;
 }
 
@@ -103,16 +103,31 @@ static void *s_live_lr[MAX_LIVE_LARGE];
 void sf_mem_check_all_guards(void)
 {
     uint32_t bad = 0;
-    lock();
+    if (__atomic_test_and_set(&s_spin, __ATOMIC_ACQUIRE)) {
+        LOGE("sf_mem_check_all_guards: skipped (allocator lock held)");
+        return;
+    }
     for (uint32_t k = 0; k < s_live_n; k++) {
         sf_hdr *h = s_live[k];
         if (!h || (h->tag & 0xffff0000u) != MAGIC) continue;
         const uint8_t *tail = (const uint8_t *)h + HDR + h->size;
+        if ((uintptr_t)h < 0x81000000u || (uintptr_t)h >= 0x98000000u) {
+            LOGE("LIVE GUARD BAD_HDR: k=%u h=%p live_lr=%p", (unsigned)k, (const void *)h, s_live_lr[k]);
+            bad++;
+            continue;
+        }
         for (uint32_t i = 0; i < TAIL_GUARD; i++) {
             if (tail[i] != GUARD_BYTE) {
-                LOGE("LIVE GUARD CORRUPT: ptr=%p size=%u off=+%u val=%02x alloc_lr=%p",
+                LOGE("LIVE GUARD CORRUPT: ptr=%p hdr=%p tag=%08x h_size=%u req=%u off=+%u val=%02x tail4=%02x%02x%02x%02x alloc_lr=%p",
                      (const void *)((const uint8_t *)h + HDR),
-                     (unsigned)h->size, (unsigned)i, (unsigned)tail[i], s_live_lr[k]);
+                     (const void *)h,
+                     (unsigned)h->tag,
+                     (unsigned)h->size,
+                     (unsigned)s_live[k]->size,
+                     (unsigned)i,
+                     (unsigned)tail[i],
+                     (unsigned)tail[0], (unsigned)tail[1], (unsigned)tail[2], (unsigned)tail[3],
+                     s_live_lr[k]);
                 bad++;
                 break;
             }
@@ -150,7 +165,7 @@ static void live_del(sf_hdr *h)
 static void *large_alloc(uint32_t size, void *lr)
 {
     if (size == 16384 && (uintptr_t)lr == 0x981a38c0u) {
-        size = 65536;
+        size = 524288;
     }
     sf_hdr *h = memalign(16, (size_t)size + HDR + TAIL_GUARD);
     if (!h)
@@ -159,6 +174,10 @@ static void *large_alloc(uint32_t size, void *lr)
     h->size = size;
     memset((uint8_t *)h + HDR + size, GUARD_BYTE, TAIL_GUARD);
     live_add(h, lr);
+    if (size == 65536 || (uintptr_t)lr == 0x981a38c0u) {
+        LOGI("large_alloc: ptr=%p hdr=%p size=%u lr=%p",
+             (const void *)((uint8_t *)h + HDR), (const void *)h, (unsigned)size, lr);
+    }
     return (uint8_t *)h + HDR;
 }
 
@@ -221,7 +240,7 @@ static void *sf_s3eReallocBase(void *ptr, uint32_t size)
     if (cls && class_of(size ? size : 1) == cls)
         return ptr;                     /* same class: nothing to move */
     if (!cls && size <= cap && size > SMALL_MAX) {
-        check_guard("realloc_shrink", h, __builtin_return_address(0));
+        check_guard("realloc_shrink_before", h, __builtin_return_address(0));
         h->size = size;
         memset((uint8_t *)h + HDR + size, GUARD_BYTE, TAIL_GUARD);
         return ptr;

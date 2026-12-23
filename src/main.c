@@ -111,11 +111,14 @@ static void exception_handler(KuKernelExceptionContext *ctx)
          (unsigned)ctx->r0, (unsigned)ctx->r1, (unsigned)ctx->r2, (unsigned)ctx->r3,
          (unsigned)ctx->r4, (unsigned)ctx->r5, (unsigned)ctx->r6, (unsigned)ctx->r7);
     {
-        const uint32_t *sp = (const uint32_t *)ctx->sp;
-        int i;
-        for (i = 0; i < 16; i += 4)
-            LOGE("  sp+%02x: %08x %08x %08x %08x", i * 4, (unsigned)sp[i],
-                 (unsigned)sp[i + 1], (unsigned)sp[i + 2], (unsigned)sp[i + 3]);
+        uintptr_t sp_addr = (uintptr_t)ctx->sp;
+        if (sp_addr >= 0x81000000u && sp_addr < 0x98000000u && !(sp_addr & 3u)) {
+            const uint32_t *sp = (const uint32_t *)sp_addr;
+            int i;
+            for (i = 0; i < 16; i += 4)
+                LOGE("  sp+%02x: %08x %08x %08x %08x", i * 4, (unsigned)sp[i],
+                     (unsigned)sp[i + 1], (unsigned)sp[i + 2], (unsigned)sp[i + 3]);
+        }
     }
     sf_mem_check_all_guards();
     sf_log_flush();

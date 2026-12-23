@@ -33,6 +33,7 @@ static struct SceNetSockaddrIn s_unicast;
 static struct SceNetSockaddrIn s_broadcast;
 #endif
 
+#if !SF_RELEASE
 static void open_logfile(void)
 {
     sceIoMkdir("ux0:data", 0777);
@@ -42,7 +43,6 @@ static void open_logfile(void)
                        SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
 }
 
-#if !SF_RELEASE
 static void open_socket(void)
 {
     SceNetInitParam param;
@@ -93,9 +93,9 @@ static void open_socket(void)
 
 void sf_log_init(void)
 {
+#if !SF_RELEASE
     s_mutex = sceKernelCreateMutex("sf_log", 0, 0, NULL);
     open_logfile();
-#if !SF_RELEASE
     open_socket();
 #endif
 

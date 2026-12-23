@@ -200,9 +200,15 @@ static void mix(int16_t *out, int frames)
 
 static void ensure_started(void)
 {
+    int start = 0;
+    pthread_mutex_lock(&s_lock);
     if (!s_started) {
         s_started = 1;
         s_music.volume = MAX_VOL;
+        start = 1;
+    }
+    pthread_mutex_unlock(&s_lock);
+    if (start) {
         sf_plat_audio_start(OUT_RATE, mix);
         LOGI("audio: mixer started (%d Hz stereo, %d channels)", OUT_RATE, NCHAN);
     }
@@ -383,14 +389,16 @@ static int32_t sf_s3eAudioStop(void)
     return S3E_RESULT_SUCCESS;
 }
 
-static int32_t sf_s3eAudioPause(void) { s_music.paused = 1; return S3E_RESULT_SUCCESS; }
-static int32_t sf_s3eAudioResume(void) { s_music.paused = 0; return S3E_RESULT_SUCCESS; }
+static int32_t sf_s3eAudioPause(void) { pthread_mutex_lock(&s_lock); s_music.paused = 1; pthread_mutex_unlock(&s_lock); return S3E_RESULT_SUCCESS; }
+static int32_t sf_s3eAudioResume(void) { pthread_mutex_lock(&s_lock); s_music.paused = 0; pthread_mutex_unlock(&s_lock); return S3E_RESULT_SUCCESS; }
 
 static int32_t sf_s3eAudioSetInt(uint32_t prop, int32_t v)
 {
-    if (prop == AUD_VOLUME)
+    if (prop == AUD_VOLUME) {
+        pthread_mutex_lock(&s_lock);
         s_music.volume = v < 0 ? 0 : v > MAX_VOL ? MAX_VOL : v;
-    else
+        pthread_mutex_unlock(&s_lock);
+    } else
         LOGI("s3eAudioSetInt(%u, %d) ignored", (unsigned)prop, (int)v);
     return S3E_RESULT_SUCCESS;
 }
@@ -497,7 +505,7 @@ static volatile int s_oal_suspended = 0;
 void sf_oal_mix(int32_t *acc, int frames)
 {
     int i, f;
-    if (s_oal_suspended || s_oal_lgain <= 0.0f) return;
+    if (s_oal_suspended) return;
     for (i = 0; i < OAL_MAX_SRCS; i++) {
         oal_src *s = &s_oal_srcs[i];
         if (!s->used || s->state != OAL_PLAYING) continue;
@@ -805,7 +813,11 @@ static void SOFTFP oal_buffer_data(uint32_t bid, uint32_t fmt, const void *data,
 
 static void SOFTFP oal_listenerf(uint32_t prop, float val)
 {
-    if (prop == OAL_GAIN) s_oal_lgain = val < 0.0f ? 0.0f : (val > 2.0f ? 2.0f : val);
+    if (prop == OAL_GAIN) {
+        pthread_mutex_lock(&s_lock);
+        s_oal_lgain = val < 0.0f ? 0.0f : (val > 2.0f ? 2.0f : val);
+        pthread_mutex_unlock(&s_lock);
+    }
     { static int c; if (c++ < 5) LOGI("oal_listenerf(%#x, %.2f)", (unsigned)prop, val); }
 }
 
